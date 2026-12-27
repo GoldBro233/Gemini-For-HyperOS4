@@ -79,6 +79,7 @@ dependencies {
     implementation 'androidx.activity:activity-compose:1.14.0-alpha03'
     implementation 'top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc05'
     implementation 'top.yukonga.miuix.kmp:miuix-preference:0.9.5-rc05'
+    implementation 'top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-rc05'
 
     testImplementation files('libs/libxposed/api.jar')
     testImplementation 'junit:junit:4.13.2'

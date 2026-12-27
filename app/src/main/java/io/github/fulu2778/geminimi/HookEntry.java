@@ -2,8 +2,11 @@ package io.github.fulu2778.geminimi;
 
 import android.util.Log;
 
-import io.github.fulu2778.geminimi.hooks.Api102PowerKeyHook;
 import io.github.fulu2778.geminimi.hooks.CircleToSearchHooker;
+import io.github.fulu2778.geminimi.hooks.ConfigSync;
+import io.github.fulu2778.geminimi.hooks.GeminiLauncher;
+import io.github.fulu2778.geminimi.hooks.PowerKeyHook;
+import io.github.fulu2778.geminimi.hooks.VoiceEntryHook;
 
 import java.util.HashMap;
 import java.util.List;
@@ -23,13 +26,11 @@ public class HookEntry extends XposedModule {
     private static final String STATE_PROCESS_NAME = "processName";
     private static final String STATE_PACKAGE_NAME = "packageName";
     private static final String STATE_CLASS_LOADER = "classLoader";
-    private static final String STATE_SETTINGS_PROVIDER_CL = "settingsProviderClassLoader";
 
     private static volatile boolean sIsSystemServer;
     private static volatile String sProcessName;
     private static volatile String sPackageName;
     private static volatile ClassLoader sTargetClassLoader;
-    private static volatile ClassLoader sSettingsProviderClassLoader;
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
@@ -45,32 +46,22 @@ public class HookEntry extends XposedModule {
         sTargetClassLoader = param.getClassLoader();
         log(Log.INFO, Constants.TAG, "API102 system_server starting");
         installSystemServerHooks(sTargetClassLoader);
+        ConfigSync.installAtBoot(this, sTargetClassLoader);
     }
 
     @Override
     public void onPackageLoaded(PackageLoadedParam param) {
-        String pkg = param.getPackageName();
-        ClassLoader cl = param.getDefaultClassLoader();
-        if (sIsSystemServer && Constants.SETTINGS_PROVIDER_PKG.equals(pkg)) {
-            sSettingsProviderClassLoader = cl;
-            try {
-                Api102PowerKeyHook.installSettingsProviderHooks(this, cl);
-            } catch (Throwable t) {
-                log(Log.ERROR, Constants.TAG, "SettingsProvider hook install failed: " + t, t);
-            }
+        if (sIsSystemServer || !param.isFirstPackage()) {
             return;
         }
-        if (!param.isFirstPackage()) {
-            return;
-        }
-        sPackageName = pkg;
-        sTargetClassLoader = cl;
-        installAppHooks(pkg, cl);
+        sPackageName = param.getPackageName();
+        sTargetClassLoader = param.getDefaultClassLoader();
+        installAppHooks(sPackageName, sTargetClassLoader);
     }
 
     @Override
     public boolean onHotReloading(HotReloadingParam param) {
-        Api102PowerKeyHook.cleanupBeforeHotReload();
+        ConfigSync.stop();
         Map<String, Object> state = new HashMap<>();
         state.put(STATE_IS_SYSTEM_SERVER, sIsSystemServer);
         if (sProcessName != null) {
@@ -82,9 +73,6 @@ public class HookEntry extends XposedModule {
         if (sTargetClassLoader != null) {
             state.put(STATE_CLASS_LOADER, sTargetClassLoader);
         }
-        if (sSettingsProviderClassLoader != null) {
-            state.put(STATE_SETTINGS_PROVIDER_CL, sSettingsProviderClassLoader);
-        }
         param.setSavedInstanceState(state);
         return true;
     }
@@ -95,7 +83,6 @@ public class HookEntry extends XposedModule {
         String processName = param.getProcessName();
         String pkgName = null;
         ClassLoader targetCl = null;
-        ClassLoader settingsProviderCl = null;
 
         Object saved = param.getSavedInstanceState();
         if (saved instanceof Map<?, ?>) {
@@ -116,19 +103,12 @@ public class HookEntry extends XposedModule {
             if (savedCl instanceof ClassLoader) {
                 targetCl = (ClassLoader) savedCl;
             }
-            Object savedSpCl = map.get(STATE_SETTINGS_PROVIDER_CL);
-            if (savedSpCl instanceof ClassLoader) {
-                settingsProviderCl = (ClassLoader) savedSpCl;
-            }
         }
 
         List<HookHandle> oldHandles = param.getOldHookHandles();
         if (oldHandles != null) {
             if (targetCl == null) {
                 targetCl = pickPreferredClassLoader(oldHandles);
-            }
-            if (settingsProviderCl == null) {
-                settingsProviderCl = pickSettingsProviderClassLoader(oldHandles);
             }
             for (HookHandle h : oldHandles) {
                 try {
@@ -139,14 +119,13 @@ public class HookEntry extends XposedModule {
         }
 
         if (pkgName == null && !isSystemServer && processName != null) {
-            pkgName = inferPackageFromProcess(processName);
+            pkgName = processName.split(":")[0];
         }
 
         sIsSystemServer = isSystemServer;
         sProcessName = processName;
         sPackageName = pkgName;
         sTargetClassLoader = targetCl;
-        sSettingsProviderClassLoader = settingsProviderCl;
 
         log(Log.INFO, Constants.TAG,
                 "API102 hot reloaded in " + processName
@@ -154,13 +133,7 @@ public class HookEntry extends XposedModule {
 
         if (isSystemServer) {
             installSystemServerHooks(targetCl);
-            if (settingsProviderCl != null) {
-                try {
-                    Api102PowerKeyHook.installSettingsProviderHooks(this, settingsProviderCl);
-                } catch (Throwable t) {
-                    log(Log.ERROR, Constants.TAG, "SettingsProvider hot reload failed: " + t, t);
-                }
-            }
+            ConfigSync.start(this);
         } else if (pkgName != null) {
             installAppHooks(pkgName, targetCl);
         }
@@ -171,38 +144,15 @@ public class HookEntry extends XposedModule {
             log(Log.WARN, Constants.TAG, "system_server ClassLoader is null; skip install");
             return;
         }
-        try {
-            Api102PowerKeyHook.install(this, cl);
-        } catch (Throwable t) {
-            log(Log.ERROR, Constants.TAG, "API102 system hook install failed: " + t, t);
-        }
-        try {
-            CircleToSearchHooker.installSystemServer(this, cl);
-        } catch (Throwable t) {
-            log(Log.ERROR, Constants.TAG, "CS system-server install failed: " + t, t);
-        }
+        PowerKeyHook.install(this, cl);
+        GeminiLauncher.install(this, cl);
+        VoiceEntryHook.install(this, cl);
+        CircleToSearchHooker.installSystemServer(this, cl);
     }
 
     private void installAppHooks(String pkg, ClassLoader cl) {
-        if (Constants.XIAOAI_PKG.equals(pkg)) {
-            log(Log.INFO, Constants.TAG, "API102 loaded into " + pkg);
-            try {
-                Api102PowerKeyHook.installXiaoAiHooks(this, cl);
-            } catch (Throwable t) {
-                log(Log.ERROR, Constants.TAG, "API102 installXiaoAiHooks failed: " + t, t);
-            }
-            try {
-                CircleToSearchHooker.installXiaoAiVoiceRedirect(this, cl);
-            } catch (Throwable t) {
-                log(Log.ERROR, Constants.TAG, "CS xiaoai redirect failed: " + t, t);
-            }
-        } else if (Constants.GSB_PKG.equals(pkg)) {
-            log(Log.INFO, Constants.TAG, "API102 loaded into Google App");
-            try {
-                CircleToSearchHooker.installGoogleDeviceSpoof(this, cl);
-            } catch (Throwable t) {
-                log(Log.ERROR, Constants.TAG, "CS device spoof failed: " + t, t);
-            }
+        if (Constants.GSB_PKG.equals(pkg)) {
+            CircleToSearchHooker.installGoogleDeviceSpoof(this, cl);
         }
     }
 
@@ -223,28 +173,5 @@ public class HookEntry extends XposedModule {
             }
         }
         return fallback;
-    }
-
-    private static ClassLoader pickSettingsProviderClassLoader(List<HookHandle> handles) {
-        for (HookHandle h : handles) {
-            try {
-                Class<?> decl = h.getExecutable().getDeclaringClass();
-                if (decl.getName().startsWith("com.android.providers.settings.")) {
-                    return decl.getClassLoader();
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
-    }
-
-    private static String inferPackageFromProcess(String processName) {
-        if (processName.startsWith(Constants.XIAOAI_PKG)) {
-            return Constants.XIAOAI_PKG;
-        }
-        if (processName.startsWith(Constants.GSB_PKG)) {
-            return Constants.GSB_PKG;
-        }
-        return null;
     }
 }

@@ -1,0 +1,275 @@
+package io.github.fulu2778.geminimi.hooks;
+
+import static io.github.fulu2778.geminimi.hooks.HookUtil.findMethod;
+import static io.github.fulu2778.geminimi.hooks.HookUtil.getField;
+import static io.github.fulu2778.geminimi.hooks.HookUtil.log;
+import static io.github.fulu2778.geminimi.hooks.HookUtil.logError;
+import static io.github.fulu2778.geminimi.hooks.HookUtil.setField;
+
+import android.annotation.SuppressLint;
+import android.app.ActivityManager;
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Binder;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Parcel;
+import android.os.Process;
+import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.Settings;
+
+import io.github.fulu2778.geminimi.AssistBridgeClient;
+import io.github.fulu2778.geminimi.Constants;
+import io.github.fulu2778.geminimi.ModuleConfig;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.List;
+
+import io.github.libxposed.api.XposedInterface.Chain;
+import io.github.libxposed.api.XposedModule;
+
+/** Opens Gemini through the system voice interaction session. Runs inside system_server. */
+public final class GeminiLauncher {
+
+    private static final String VOICE_INTERACTION_STUB =
+            "com.android.server.voiceinteraction.VoiceInteractionManagerService"
+                    + "$VoiceInteractionManagerServiceStub";
+    private static final String GREEZE_SERVICE = "com.miui.server.greeze.GreezeManagerService";
+    private static final String GOOGLE_SEARCH_PROCESS = Constants.GSB_PKG + ":search";
+
+    private static final long VIS_RESET_TIMEOUT_MS = 800L;
+    private static final long VIS_RESET_POLL_MS = 25L;
+    // Gemini appears within 100 ms, or about 400 ms after a cold start. The Google App rejects a
+    // second request that arrives too soon (seen at 158 ms, not at 435 ms), so leave a margin.
+    private static final long CHECK_DELAY_MS = 500L;
+    private static final long COLD_START_CHECK_DELAY_MS = 1000L;
+
+    private static ClassLoader sClassLoader;
+
+    private GeminiLauncher() {}
+
+    public static void install(XposedModule module, ClassLoader cl) {
+        sClassLoader = cl;
+        try {
+            Class<?> stub = Class.forName(VOICE_INTERACTION_STUB, false, cl);
+            for (Method m : stub.getDeclaredMethods()) {
+                if (!"showSessionForActiveService".equals(m.getName())) continue;
+                module.hook(m).intercept(chain -> {
+                    prepareSession(module, chain.getThisObject());
+                    return chain.proceed();
+                });
+                log(module, "showSessionForActiveService hooked");
+                break;
+            }
+            Method onTransact = findMethod(
+                    stub, "onTransact", int.class, Parcel.class, Parcel.class, int.class);
+            module.hook(onTransact).intercept(chain ->
+                    (Integer) chain.getArg(0) == AssistBridgeClient.TRANSACTION_SELF_TEST
+                            && isCalledByModule()
+                            ? (Object) runSelfTest(module, chain)
+                            : chain.proceed());
+        } catch (Throwable t) {
+            logError(module, "voice interaction hook failed", t);
+        }
+    }
+
+    /** Returns whether the system accepted the request. */
+    static boolean launch(XposedModule module, String source) {
+        Context ctx = HookUtil.systemContext();
+        long token = Binder.clearCallingIdentity();
+        try {
+            ensureGoogleAssistant(module, ctx);
+            boolean locked = isKeyguardLocked(ctx);
+            boolean coldStart = isGoogleSearchProcessDead(ctx);
+            if (!AssistBridgeClient.showVoiceInteractionSession(source, !locked)) {
+                log(module, "Gemini session rejected (source=" + source + ")");
+                return false;
+            }
+            log(module, "Gemini session requested (source=" + source
+                    + (coldStart ? ", cold start" : "") + (locked ? ", keyguard" : "") + ")");
+            scheduleCheck(module, ctx, coldStart ? COLD_START_CHECK_DELAY_MS : CHECK_DELAY_MS);
+            vibrate(module, ctx);
+            return true;
+        } catch (Throwable t) {
+            logError(module, "Gemini launch failed (source=" + source + ")", t);
+            return false;
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    static boolean isKeyguardLocked(Context ctx) {
+        return ctx.getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    private static void ensureGoogleAssistant(XposedModule module, Context ctx) {
+        String current = Settings.Secure.getString(
+                ctx.getContentResolver(), Constants.SECURE_VOICE_INTERACT);
+        if (!Constants.GSB_ASSIST_SERVICE.equals(current)) {
+            Settings.Secure.putString(ctx.getContentResolver(),
+                    Constants.SECURE_VOICE_INTERACT, Constants.GSB_ASSIST_SERVICE);
+            log(module, "voice interaction service set back to Google");
+        }
+    }
+
+    // ---- session preparation ----
+
+    /**
+     * HyperOS freezes the Google App in the background. A frozen process never handles the oneway
+     * show() call, although showSessionForActiveService still returns true.
+     */
+    private static void prepareSession(XposedModule module, Object serviceStub) {
+        try {
+            Context ctx = HookUtil.systemContext();
+            if (!ModuleConfig.isGeminiEnabled(module)
+                    || ctx.checkCallingOrSelfPermission("android.permission.ACCESS_VOICE_INTERACTION_SERVICE")
+                            != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            // Rebinding the service and thawing need system identity.
+            long token = Binder.clearCallingIdentity();
+            try {
+                if (!isVoiceInteractionReady(serviceStub)) {
+                    resetVoiceInteraction(module, serviceStub);
+                }
+                thawGoogleApp(module, ctx);
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+        } catch (Throwable t) {
+            logError(module, "session preparation failed", t);
+        }
+    }
+
+    /**
+     * Same call HyperOS makes when it starts an activity: delays the next freeze, thaws the uid
+     * and releases its proxied binders. Runs on the greezer handler, so it does not block.
+     */
+    private static void thawGoogleApp(XposedModule module, Context ctx) {
+        try {
+            int uid = ctx.getPackageManager().getPackageUid(Constants.GSB_PKG, 0);
+            Class<?> greeze = Class.forName(GREEZE_SERVICE, false, sClassLoader);
+            Object service = greeze.getMethod("getService").invoke(null);
+            greeze.getMethod("thawUidAsync", int.class, int.class, String.class)
+                    .invoke(service, uid, Process.SYSTEM_UID, "activity_start");
+        } catch (Throwable t) {
+            logError(module, "thaw Google App failed", t);
+        }
+    }
+
+    private static void resetVoiceInteraction(XposedModule module, Object serviceStub)
+            throws InterruptedException {
+        // The new implementation creates a Handler, which throws on a binder thread.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            rebindVoiceInteraction(module, serviceStub);
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(() -> rebindVoiceInteraction(module, serviceStub));
+        long deadline = SystemClock.uptimeMillis() + VIS_RESET_TIMEOUT_MS;
+        do {
+            Thread.sleep(VIS_RESET_POLL_MS);
+        } while (!isVoiceInteractionReady(serviceStub) && SystemClock.uptimeMillis() < deadline);
+    }
+
+    private static void rebindVoiceInteraction(XposedModule module, Object serviceStub) {
+        try {
+            Method rebind = findMethod(
+                    serviceStub.getClass(), "switchImplementationIfNeeded", boolean.class);
+            try {
+                rebind.invoke(serviceStub, true);
+            } catch (InvocationTargetException e) {
+                // An interrupted rebind leaves mImpl already shut down. Every later rebind then fails
+                // shutting it down again, until a reboot. Drop it so a new one is created.
+                log(module, "voice interaction rebind failed, recreating: " + e.getCause());
+                setField(serviceStub, "mImpl", null);
+                rebind.invoke(serviceStub, true);
+            }
+        } catch (Throwable t) {
+            logError(module, "voice interaction rebind failed", t);
+        }
+    }
+
+    private static boolean isVoiceInteractionReady(Object serviceStub) {
+        synchronized (serviceStub) {
+            Object impl = getField(serviceStub, "mImpl");
+            if (impl == null || getField(impl, "mService") == null) return false;
+            Object session = getField(impl, "mActiveSession");
+            return session == null || getField(session, "mService") != null;
+        }
+    }
+
+    // ---- missed requests ----
+
+    private static boolean isGoogleSearchProcessDead(Context ctx) {
+        for (ActivityManager.RunningAppProcessInfo process
+                : ctx.getSystemService(ActivityManager.class).getRunningAppProcesses()) {
+            if (GOOGLE_SEARCH_PROCESS.equals(process.processName)) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Requests the session once more if Gemini has not reached the foreground after the delay. The
+     * Google App often drops a request while starting up, and was seen to drop one right after a
+     * long freeze. Requesting it again while Gemini is already open has no effect.
+     */
+    private static void scheduleCheck(XposedModule module, Context ctx, long delayMs) {
+        HookUtil.worker().postDelayed(() -> {
+            try {
+                if (isGoogleAppOnTop(ctx)) return;
+                boolean accepted = AssistBridgeClient.showVoiceInteractionSession(
+                        "RETRY", !isKeyguardLocked(ctx));
+                log(module, "Gemini did not appear; session requested again: " + accepted);
+            } catch (Throwable t) {
+                logError(module, "Gemini check failed", t);
+            }
+        }, delayMs);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean isGoogleAppOnTop(Context ctx) {
+        List<ActivityManager.RunningTaskInfo> tasks =
+                ctx.getSystemService(ActivityManager.class).getRunningTasks(1);
+        return !tasks.isEmpty() && tasks.get(0).topActivity != null
+                && Constants.GSB_PKG.equals(tasks.get(0).topActivity.getPackageName());
+    }
+
+    // Executes inside system_server using system_server's own Context (which holds VIBRATE).
+    @SuppressLint("MissingPermission")
+    private static void vibrate(XposedModule module, Context ctx) {
+        if (ModuleConfig.isHapticEnabled(module)) {
+            ctx.getSystemService(Vibrator.class).vibrate(
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK));
+        }
+    }
+
+    // ---- self-test ----
+
+    private static boolean isCalledByModule() {
+        int uid = Binder.getCallingUid();
+        long token = Binder.clearCallingIdentity();
+        try {
+            String[] packages = HookUtil.systemContext().getPackageManager().getPackagesForUid(uid);
+            return packages != null && Arrays.asList(packages).contains(Constants.MODULE_PKG);
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    /** Lets the settings screen open Gemini or Circle to Search without hidden APIs. */
+    private static boolean runSelfTest(XposedModule module, Chain chain) {
+        int action = ((Parcel) chain.getArg(1)).readInt();
+        boolean ok = action == AssistBridgeClient.SELF_TEST_CIRCLE_TO_SEARCH
+                ? CircleToSearchHooker.trigger(module)
+                : launch(module, "MODULE_SELF_TEST");
+        Parcel reply = (Parcel) chain.getArg(2);
+        reply.writeNoException();
+        reply.writeInt(ok ? 1 : 0);
+        return true;
+    }
+}

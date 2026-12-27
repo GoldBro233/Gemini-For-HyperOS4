@@ -6,8 +6,8 @@ import android.os.IBinder;
 import java.lang.reflect.Method;
 
 /**
- * Shared hidden-Binder client helpers for triggering VoiceInteraction (Gemini Overlay)
- * and Contextual Search (Circle to Search) from system_server, XiaoAi, or module self-test UI.
+ * Binder calls for opening the voice interaction session (Gemini) from system_server, and for
+ * asking system_server to run a self-test from the settings screen.
  */
 public final class AssistBridgeClient {
 
@@ -68,30 +68,6 @@ public final class AssistBridgeClient {
                 m.getParameterTypes(), invocationSource, includeScreenshot, flags);
         Object result = m.invoke(svc, args);
         return !(result instanceof Boolean) || (Boolean) result;
-    }
-
-    public static boolean triggerContextualSearch(int entryPoint) throws Exception {
-        IBinder cs = (IBinder) serviceManagerGet("contextual_search");
-        if (cs == null) return false;
-        Class<?> stub = Class.forName(
-                "android.app.contextualsearch.IContextualSearchManager$Stub");
-        Object icsm = stub.getMethod("asInterface", IBinder.class).invoke(null, cs);
-        if (icsm == null) return false;
-        Class<?> icsmClass = Class.forName(
-                "android.app.contextualsearch.IContextualSearchManager");
-        Method start;
-        try {
-            start = icsmClass.getDeclaredMethod("startContextualSearch", int.class);
-        } catch (NoSuchMethodException e) {
-            Class<?> cfg = Class.forName("android.app.contextualsearch.ContextualSearchConfig");
-            start = icsmClass.getDeclaredMethod("startContextualSearch", int.class, cfg);
-        }
-        start.setAccessible(true);
-        Object[] args = start.getParameterTypes().length == 1
-                ? new Object[]{entryPoint}
-                : new Object[]{entryPoint, null};
-        start.invoke(icsm, args);
-        return true;
     }
 
     public static Object serviceManagerGet(String name) throws Exception {

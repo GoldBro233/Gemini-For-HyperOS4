@@ -2,56 +2,60 @@
 <resources>
     <string name="app_name">Gemini For HyperOS4</string>
 
-    <string name="section_dashboard">Status &amp; Diagnostics</string>
-    <string name="status_inactive">Not connected to LSPosed service. Enable this module and its scope in LSPosed, then reboot.</string>
-    <string name="status_active">Connected: %1$s %2$s (API %3$d)</string>
-    <string name="status_prefs_error">Failed to open RemotePreferences: %1$s</string>
-    <string name="diag_scope_ok">Scope: Ready (%1$d/%2$d)</string>
-    <string name="diag_scope_missing">Scope missing: %1$s</string>
-    <string name="diag_assistant_google">System assistant: Google VIS active</string>
-    <string name="diag_assistant_other">System assistant: %1$s</string>
-    <string name="diag_gsa_installed">Google App: v%1$s</string>
-    <string name="diag_gsa_missing">Google App: Not installed</string>
-    <string name="diag_targets">Active hooked processes: %1$d</string>
+    <string name="status_ok">Working</string>
+    <string name="status_ok_desc">%1$s · Google App %2$s</string>
+    <string name="status_problem">Needs attention</string>
+    <string name="status_disabled">Turned off</string>
+    <string name="status_disabled_desc">Every entry is back to its original system behavior.</string>
+    <string name="status_inactive">Module not active</string>
+    <string name="status_inactive_desc">Enable this module and its recommended scope in LSPosed, then restart your phone.</string>
+    <string name="status_prefs_error">Can\'t read settings</string>
+    <string name="problem_scope">Missing from the LSPosed scope:\n%1$s</string>
+    <string name="problem_no_google_app">The Google app is not installed.</string>
+    <string name="problem_assistant">Google is not the default assistant. Restart your phone, or turn the module off and on again.</string>
 
-    <string name="action_hot_reload">Hot Reload</string>
-    <string name="action_test_gemini">Test Gemini</string>
-    <string name="action_test_cs">Test Circle</string>
-    <string name="toast_hot_reload_none">No running hooked processes to reload</string>
-    <string name="toast_hot_reload_result">Hot reload done: %1$d/%2$d succeeded</string>
-    <string name="toast_hot_reload_partial">Hot reload: %1$d/%2$d applied (%3$d frozen processes will apply on wake)</string>
-    <string name="toast_test_failed">Trigger failed: %1$s</string>
+    <string name="pref_module_enabled">Enable module</string>
+    <string name="pref_module_enabled_desc">Turn off to restore the original assistant and key behavior</string>
 
-    <string name="section_power_key">Power Key &amp; Gemini Overlay</string>
-    <string name="pref_power_key_enabled">Replace power-key long press with Gemini</string>
-    <string name="pref_allow_lockscreen">Allow wake-screen lockscreen trigger</string>
-    <string name="pref_allow_lockscreen_desc">Also responds to a long press while the lock screen is showing.</string>
-    <string name="pref_long_press_ms">Long-press trigger delay</string>
-    <string name="pref_power_menu_delay_ms">Native power menu fallback delay</string>
-    <string name="pref_haptic_enabled">Haptic feedback on launch</string>
+    <string name="section_power_key">Power key</string>
+    <string name="pref_power_key_enabled">Long press opens Gemini</string>
+    <string name="pref_power_key_enabled_desc">Keep holding to open the power menu</string>
+    <string name="pref_long_press_ms">Hold time for Gemini</string>
+    <string name="pref_power_menu_ms">Hold time for the power menu</string>
+    <string name="value_seconds">%1$.2f s</string>
+    <string name="pref_allow_lockscreen">Also works on the lock screen</string>
+    <string name="pref_allow_lockscreen_summary">The Google app also needs the “Show on Lock screen” permission in system settings</string>
 
-    <string name="section_takeover">Complete XiaoAi Replacement</string>
-    <string name="pref_takeover_all_shortcuts">Take over other system voice shortcuts</string>
-    <string name="pref_takeover_all_shortcuts_desc">Redirects headset, AI key, and other MIUI voice shortcuts to Gemini.</string>
-    <string name="pref_takeover_bt_voice">Redirect Bluetooth / voice commands to Gemini</string>
-    <string name="pref_takeover_bt_voice_desc">Intercepts XiaoAi Bluetooth button, VOICE_COMMAND, and voice trigger intents.</string>
-    <string name="pref_guard_xiaoai_keys">Block XiaoAi from reclaiming power-key settings</string>
-    <string name="pref_vis_warmup">Warm up Google VoiceInteraction after boot</string>
+    <string name="section_other_entries">Other entries</string>
+    <string name="pref_voice_entries">Headset and wake word open Gemini</string>
+    <string name="pref_voice_entries_desc">Covers Bluetooth and wired headset buttons, the AI key and the XiaoAi wake word. XiaoAi responds when this is off</string>
+    <string name="pref_navigation_bar">Long press the navigation bar</string>
+    <string name="navigation_bar_gemini">Open Gemini</string>
+    <string name="navigation_bar_cs">Circle to Search</string>
+    <string name="navigation_bar_system">System default (XiaoAi)</string>
+    <string name="pref_haptic_enabled">Vibrate when Gemini opens</string>
 
-    <string name="section_circle_to_search">Circle to Search &amp; Pixel Experience</string>
-    <string name="pref_cs_enabled">Enable white-bar long press Circle to Search</string>
-    <string name="pref_spoof_enabled">Spoof device identity in Google App</string>
-    <string name="pref_spoof_enabled_desc">Spoofs Build fields (via Unsafe) and ro.product.* SystemProperties.</string>
-    <string name="pref_spoof_profile">Spoof device profile</string>
-    <string name="pref_pixel_features_enabled">Inject Pixel Experience features in Google App</string>
-    <string name="pref_pixel_features_desc">Unlocks Pixel-exclusive Gemini UI &amp; Next-Gen Assistant checks inside Google App only.</string>
-    <string name="note_spoof_restart">Tap "Hot Reload" above or restart Google App after changing spoof or Pixel feature switches.</string>
-
-    <string name="section_diagnostics">App &amp; Maintenance</string>
+    <string name="section_advanced">Advanced</string>
+    <string name="action_back">Back</string>
+    <string name="pref_spoof_enabled">Present this phone as a Pixel 9 Pro</string>
+    <string name="pref_spoof_enabled_desc">Required by Circle to Search. Only affects the Google app, which restarts when you change this</string>
     <string name="pref_hide_launcher_icon">Hide launcher icon</string>
-    <string name="pref_hide_launcher_icon_desc">You can still open settings anytime from LSPosed Manager.</string>
-    <string name="pref_verbose_logging">Enable verbose debug logging</string>
-    <string name="action_reset_defaults">Reset to defaults</string>
-    <string name="toast_reset_done">Defaults restored</string>
-    <string name="value_ms">%1$d ms</string>
+    <string name="pref_hide_launcher_icon_desc">You can still open settings from the module page in LSPosed</string>
+
+    <string name="section_troubleshooting">Troubleshooting</string>
+    <string name="action_test_gemini">Test Gemini</string>
+    <string name="action_test_cs">Test Circle to Search</string>
+    <string name="action_hot_reload">Reload module</string>
+    <string name="action_hot_reload_desc">Use after updating the module, instead of restarting your phone</string>
+    <string name="pref_verbose_logging">Detailed logs</string>
+    <string name="pref_verbose_logging_desc">View them on the log page in LSPosed</string>
+    <string name="action_reset_defaults">Restore default settings</string>
+    <string name="reset_confirm">Every option on this page and the main page returns to its default.</string>
+    <string name="action_reset">Restore</string>
+
+    <string name="toast_reset_done">Default settings restored</string>
+    <string name="toast_hot_reload_none">No processes to reload</string>
+    <string name="toast_hot_reload_result">Reloaded %1$d of %2$d processes</string>
+    <string name="toast_hot_reload_partial">Reloaded %1$d of %2$d processes; the other %3$d will update the next time they run</string>
+    <string name="toast_test_failed">Couldn\'t open: %1$s</string>
 </resources>

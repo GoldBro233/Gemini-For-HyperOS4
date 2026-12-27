@@ -2,56 +2,60 @@
 <resources>
     <string name="app_name">Gemini For HyperOS4</string>
 
-    <string name="section_dashboard">状态与一键自检</string>
-    <string name="status_inactive">未连接到 LSPosed 服务。请在 LSPosed 中启用本模块并勾选作用域后重启。</string>
-    <string name="status_active">已连接：%1$s %2$s（API %3$d）</string>
-    <string name="status_prefs_error">无法打开 RemotePreferences：%1$s</string>
-    <string name="diag_scope_ok">作用域检查：完整（%1$d/%2$d）</string>
-    <string name="diag_scope_missing">作用域缺失：%1$s</string>
-    <string name="diag_assistant_google">系统默认助手：已指向 Google VIS</string>
-    <string name="diag_assistant_other">系统默认助手：%1$s</string>
-    <string name="diag_gsa_installed">Google App：v%1$s</string>
-    <string name="diag_gsa_missing">Google App：未安装</string>
-    <string name="diag_targets">当前运行中的已注入进程：%1$d 个</string>
+    <string name="status_ok">运行正常</string>
+    <string name="status_ok_desc">%1$s · Google App %2$s</string>
+    <string name="status_problem">需要处理</string>
+    <string name="status_disabled">已停用</string>
+    <string name="status_disabled_desc">所有入口都已恢复系统原来的行为。</string>
+    <string name="status_inactive">模块未激活</string>
+    <string name="status_inactive_desc">请在 LSPosed 中启用本模块和推荐的作用域，然后重启手机。</string>
+    <string name="status_prefs_error">无法读取设置</string>
+    <string name="problem_scope">LSPosed 作用域缺少：\n%1$s</string>
+    <string name="problem_no_google_app">没有安装 Google App。</string>
+    <string name="problem_assistant">系统默认助手不是 Google。请重启手机，或关闭再打开“启用模块”。</string>
 
-    <string name="action_hot_reload">一键热重载</string>
+    <string name="pref_module_enabled">启用模块</string>
+    <string name="pref_module_enabled_desc">关闭后恢复系统原来的助手和按键行为</string>
+
+    <string name="section_power_key">电源键</string>
+    <string name="pref_power_key_enabled">长按唤起 Gemini</string>
+    <string name="pref_power_key_enabled_desc">继续按住会打开电源菜单</string>
+    <string name="pref_long_press_ms">唤起 Gemini 时长</string>
+    <string name="pref_power_menu_ms">打开电源菜单时长</string>
+    <string name="value_seconds">%1$.2f 秒</string>
+    <string name="pref_allow_lockscreen">锁屏时也可以唤起</string>
+    <string name="pref_allow_lockscreen_summary">还需要在系统设置里允许 Google 应用“锁屏显示”</string>
+
+    <string name="section_other_entries">其他入口</string>
+    <string name="pref_voice_entries">耳机与语音唤醒打开 Gemini</string>
+    <string name="pref_voice_entries_desc">包括蓝牙和有线耳机按键、AI 键、“小爱同学”。关闭后仍由小爱响应</string>
+    <string name="pref_navigation_bar">长按小白条</string>
+    <string name="navigation_bar_gemini">打开 Gemini</string>
+    <string name="navigation_bar_cs">圈定即搜</string>
+    <string name="navigation_bar_system">系统默认（小爱）</string>
+    <string name="pref_haptic_enabled">唤起 Gemini 时震动</string>
+
+    <string name="section_advanced">高级</string>
+    <string name="action_back">返回</string>
+    <string name="pref_spoof_enabled">让 Google App 识别为 Pixel 9 Pro</string>
+    <string name="pref_spoof_enabled_desc">圈定即搜需要打开此项。只影响 Google App，切换时它会自动重启</string>
+    <string name="pref_hide_launcher_icon">隐藏桌面图标</string>
+    <string name="pref_hide_launcher_icon_desc">仍可从 LSPosed 的模块页面打开设置</string>
+
+    <string name="section_troubleshooting">排查问题</string>
     <string name="action_test_gemini">测试 Gemini</string>
-    <string name="action_test_cs">测试圈搜</string>
-    <string name="toast_hot_reload_none">当前没有运行中的目标进程需要热重载</string>
-    <string name="toast_hot_reload_result">热重载完成：%1$d/%2$d 个进程成功</string>
-    <string name="toast_hot_reload_partial">热重载：%1$d/%2$d 已生效（%3$d 个冻结进程将在下次唤醒时生效）</string>
+    <string name="action_test_cs">测试圈定即搜</string>
+    <string name="action_hot_reload">重新加载模块</string>
+    <string name="action_hot_reload_desc">更新模块后使用，不用重启手机</string>
+    <string name="pref_verbose_logging">记录详细日志</string>
+    <string name="pref_verbose_logging_desc">可在 LSPosed 的日志页面查看</string>
+    <string name="action_reset_defaults">恢复默认设置</string>
+    <string name="reset_confirm">本页和主页的所有选项都会恢复为默认值。</string>
+    <string name="action_reset">恢复</string>
+
+    <string name="toast_reset_done">已恢复默认设置</string>
+    <string name="toast_hot_reload_none">没有需要重新加载的进程</string>
+    <string name="toast_hot_reload_result">已重新加载 %1$d/%2$d 个进程</string>
+    <string name="toast_hot_reload_partial">已重新加载 %1$d/%2$d 个进程，其余 %3$d 个会在下次运行时生效</string>
     <string name="toast_test_failed">唤起失败：%1$s</string>
-
-    <string name="section_power_key">电源键与 Gemini Overlay</string>
-    <string name="pref_power_key_enabled">启用电源键长按唤起 Gemini</string>
-    <string name="pref_allow_lockscreen">允许亮屏锁屏态唤起 Gemini</string>
-    <string name="pref_allow_lockscreen_desc">亮屏停在锁屏界面时，也可以长按电源键唤起。</string>
-    <string name="pref_long_press_ms">长按触发延时</string>
-    <string name="pref_power_menu_delay_ms">原生电源菜单兜底延时</string>
-    <string name="pref_haptic_enabled">唤起时震动反馈</string>
-
-    <string name="section_takeover">全入口接管（完全替代小爱）</string>
-    <string name="pref_takeover_all_shortcuts">接管其他系统语音快捷入口</string>
-    <string name="pref_takeover_all_shortcuts_desc">一并接管耳机键、AI 键等通过 MIUI 快捷方式触发的小爱入口。</string>
-    <string name="pref_takeover_bt_voice">接管蓝牙耳机 / 线控 / 语音唤醒到 Gemini</string>
-    <string name="pref_takeover_bt_voice_desc">在小爱进程拦截蓝牙启动、VOICE_COMMAND 与语音唤醒并桥接到 Gemini。</string>
-    <string name="pref_guard_xiaoai_keys">拦截小爱改回系统电源键唤醒键值</string>
-    <string name="pref_vis_warmup">开机后自动预热 Google 语音交互服务</string>
-
-    <string name="section_circle_to_search">小白条圈搜与 Pixel 特性</string>
-    <string name="pref_cs_enabled">启用小白条长按圈定即搜</string>
-    <string name="pref_spoof_enabled">在 Google App 中启用设备伪装</string>
-    <string name="pref_spoof_enabled_desc">同时伪装 Build 字段（Unsafe 适配 Android 17）与 ro.product.* 系统属性。</string>
-    <string name="pref_spoof_profile">伪装机型配置</string>
-    <string name="pref_pixel_features_enabled">在 Google App 中注入 Pixel Experience 特性</string>
-    <string name="pref_pixel_features_desc">仅对 Google App 生效，用于解锁 Pixel 专属 Gemini 与下一代助手特性。</string>
-    <string name="note_spoof_restart">修改伪装或 Pixel 特性后，点上方「一键热重载」或重启 Google App 即生效。</string>
-
-    <string name="section_diagnostics">界面与维护</string>
-    <string name="pref_hide_launcher_icon">隐藏桌面启动图标</string>
-    <string name="pref_hide_launcher_icon_desc">隐藏后仍可随时从 LSPosed 模块页面进入本设置。</string>
-    <string name="pref_verbose_logging">启用详细调试日志</string>
-    <string name="action_reset_defaults">恢复默认配置</string>
-    <string name="toast_reset_done">已恢复默认配置</string>
-    <string name="value_ms">%1$d ms</string>
 </resources>

@@ -3,7 +3,7 @@
 在国行小米 HyperOS 4（Android 15+）上，把系统入口替换为 Google 服务：
 
 - **长按电源键** → 唤起 **Gemini Overlay**（替代超级小爱）
-- **长按小白条（手势导航条）** → 唤起 **Circle to Search（圈定即搜）**
+- **长按小白条（手势导航条）** → 唤起 **Gemini** 或 **Circle to Search（圈定即搜）**
 
 基于 **libxposed API 102**（新 LSPosed 接口），支持热重载，方便在真机上迭代调试。
 本模块由原 GeminiMi（`com.vince.geminimi`）迁移而来，现以
@@ -11,28 +11,27 @@
 
 ## 功能
 
-**电源键与全入口 → Gemini Overlay**
+**电源键 → Gemini**
 
-- 接管 MIUI 的电源键长按与系统语音快捷入口（`ShortCutActionsUtils#launchVoiceAssistant`、
-  `PowerKeyRule#onMiuiLongPress`、PhoneWindowManager 助手入口），支持选择仅接管电源键或全入口接管
-- 独立后台线程计时触发（默认 500ms，支持在设置页调整），息屏与音量组合键自动跳过，可选亮屏锁屏态触发；长按超过 3 秒（可调）仍弹原生电源菜单作兜底
-- 通过系统 VoiceInteraction 会话唤起；唤起前解冻被 HyperOS 冻结的 Google App，冷启动没有弹出时自动补发一次
-- 在小爱进程拦截蓝牙耳机（`ACTION_BLUETOOTH_START_VOICEASSIST`）、线控 `ACTION_VOICE_COMMAND` 与语音唤醒，桥接到系统 Gemini Overlay
-- 开机写入、预热并双层守护（`SettingsProvider` + `Settings.Secure`）Google 助手设置，阻止小爱写回 `voice_interaction_service` / `assistant` / `long_press_power_launch_xiaoai`
-- 在超级小爱进程内强制 `power_wakeup=false`，防止它重新占用「电源键唤醒」
+- 长按电源键唤起 Gemini（默认 0.5 秒），继续按住打开电源菜单（默认 3 秒），两个时长都可调
+- 熄屏时不触发；锁屏时默认不触发，可以在设置里打开
+- Google App 被 HyperOS 冻结或已被清理时也能唤起
 
-**小白条 → Circle to Search & Pixel Experience**
+**其他小爱入口 → Gemini**
 
-- 桌面把「长按小白条」路由成 `ACTION_ASSIST` → 小爱 VoiceService；
-  模块在小爱进程精准分流该手势，调用系统 `ContextualSearchManagerService`
-  `startContextualSearch`（CS-only），触发失败自动回退原逻辑
-- system_server 侧仅对白名单调用方（system / 小爱 / 桌面 / SystemUI / Google App / 本模块自测）放行桥接
-- 在 Google App 进程内同步伪装 `Build`（使用 `Unsafe` 适配 Android 17）、`SystemProperties` 与 Pixel Experience 系统特性（独立开关 + 多机型配置），仅作用于 Google 进程
+- 接管蓝牙耳机键、线控、AI 键和语音唤醒，小爱不会启动
 
-**配置与自检界面**
+**小白条 → Gemini 或圈定即搜**
 
-- 内置卡片式原生设置页（支持隐藏桌面图标，始终可从 LSPosed 模块页打开，中英双语），基于 libxposed API 102 `RemotePreferences` 实时同步配置
-- 集成作用域与助手状态自检、一键多进程热重载（`XposedService.hotReloadModule`）及「测试 Gemini / 测试圈搜」直测按钮
+- 长按小白条可选打开 Gemini（默认）、圈定即搜，或保持系统默认（小爱）
+- 触发失败时回到系统原来的行为
+- 在 Google App 内伪装成 Pixel 9 Pro（圈定即搜的前提），不影响其他应用
+
+**可以恢复**
+
+- 每个入口都有独立开关，关闭后回到系统原来的行为
+- 模块会先保存系统原来的助手设置再改动；关闭「启用模块」时自动恢复
+- 设置改动立即生效，不用重启
 
 ## 适用范围
 
@@ -48,46 +47,49 @@
 
    | 包名 | 用途 |
    |---|---|
-   | `system` | 电源键 / CS system_server 钩子 |
-   | `com.miui.voiceassist` | 禁小爱电源键唤醒 + 小白条重定向 |
-   | `com.google.android.googlequicksearchbox` | 设备伪装（CS UI 前提） |
+   | `system` | 电源键、小爱入口、圈定即搜 |
+   | `com.google.android.googlequicksearchbox` | 设备伪装（圈定即搜的前提） |
 
 4. 重启设备
 
+## 卸载或停用
+
+先在设置页关闭「启用模块」，等助手设置恢复后再停用或卸载。
+从没有「启用模块」开关的旧版本升级时，原来的助手设置没有保存过，需要自己到系统设置的「默认应用」里选回来。
+
 ## 排障
 
-日志统一带 `[GeminiMi]` 前缀：
+设置页顶部会列出需要处理的问题；「高级」里可以直接测试 Gemini 和圈定即搜。
+
+日志统一带 `[GeminiMi]`，可以在 LSPosed 的日志页面查看，或者：
 
 ```text
-adb logcat -s "[GeminiMi]"
+adb logcat | grep GeminiMi
 ```
 
 正常启动应看到：
 
 ```text
-API102 system_server starting
-API102 PowerKeyOverlay installed handles=N
-CS system-server installed handles=N
-VoiceService.onStartCommand hooked          （小爱进程）
-CS device spoof applied profile=...         （Google App 进程）
+PowerKeyRule.onMiuiLongPress hooked
+showSessionForActiveService hooked
+startService hooked
+contextual search hooked
+Pixel spoof applied buildFields=7/7          （Google App 进程）
 ```
 
-关键触发日志：
+触发时应看到：
 
 ```text
-Gemini session requested                      （电源键 → Gemini Overlay）
-white-bar ACTION_ASSIST -> Circle to Search  （小白条 → CS）
-startContextualSearch bridged                （system_server 放行）
+Gemini session requested (source=...)        （电源键、小白条或小爱入口 → Gemini）
+Circle to Search requested                   （小白条 → 圈定即搜）
 ```
 
 常见问题：
 
-- 长按电源键无反应 / 直接关机菜单：确认 `system` 作用域已勾，日志出现
-  `PowerKeyOverlay installed`。
-- 小白条弹小爱而不是圈搜：确认小爱进程日志出现
-  `VoiceService.onStartCommand hooked`，且 `white-bar ACTION_ASSIST -> Circle to Search`
-  有触发；system_server 出现 `startContextualSearch bridged`。
-- 圈搜无 UI：确认 Google App 进程出现 `CS device spoof applied`。Google App 更新后
+- 长按电源键没有反应：确认已勾选 `system` 作用域，并且日志里没有 `not found`。
+- 锁屏时唤起没有界面：在系统设置里允许 Google 应用的「锁屏显示」权限。
+- 小白条打开的不是所选功能：打开「记录详细日志」再试一次，查看 `XiaoAi service action=...` 一行。
+- 圈定即搜没有界面：确认 Google App 进程出现 `Pixel spoof applied`。Google App 更新后
   可能收紧设备检测，若失效请在 Issue 附上日志。
 
 反馈问题时请提供：设备型号、HyperOS/Android 版本、Google App/Gemini 版本、上述日志。
@@ -99,20 +101,20 @@ startContextualSearch bridged                （system_server 放行）
   无法在同一次触发里兼得两者外观。
 - 小白条圈搜依赖把 Google App 伪装成 Pixel 9 Pro；伪装仅作用于 Google 进程，
   不影响其它进程判断。
-- HyperOS 各版本会改动 `PhoneWindowManager` / `ShortCutActionsUtils` 等内部方法名，
+- HyperOS 各版本会改动 `PowerKeyRule` 等内部类的方法名，
   换 ROM 版本后可能需要按新方法名适配。
 
 ## 工作原理（简述）
 
-- `Api102PowerKeyHook`（system_server）：接管电源键长按 → 自定义 500ms 计时 →
-  走系统 VoiceInteraction 会话唤起 Gemini Overlay；开机守护助手设置、拦 MIUI 重置。
-- `CircleToSearchHooker`：在小爱进程把 `ACTION_ASSIST`（小白条）重定向到
-  `startContextualSearch`；system_server 对 CS 调用放行并指向 Google；
-  Google 进程做设备伪装。全程异常隔离，失败放行原逻辑，不阻塞 system_server。
+- `PowerKeyHook`：改写 HyperOS 自己的电源键规则（`PowerKeyRule`），组合键、连按和松手仍由系统处理。
+- `VoiceEntryHook`：在系统启动小爱 `VoiceService` 之前，把请求转给 Gemini 或圈定即搜。
+- `GeminiLauncher`：通过系统 VoiceInteraction 会话唤起 Gemini。
+- `CircleToSearchHooker`：启用系统的圈定即搜服务并指向 Google；在 Google App 进程做设备伪装。
+- `ConfigSync`：保存、写入和恢复系统助手设置，并让设置改动立即生效。
 
 ## 开发
 
-要求 JDK 17 + Android SDK 36；`libxposed` 的 api/interface/service jar 已随仓库放在
+要求 JDK 21 + Android SDK 37.2（build-tools 37.0.0）；`libxposed` 的 api/interface/service jar 已随仓库放在
 `app/libs/libxposed/`。
 
 ```text

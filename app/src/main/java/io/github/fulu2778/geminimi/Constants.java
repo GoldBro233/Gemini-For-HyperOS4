@@ -10,10 +10,9 @@ public final class Constants {
     public static final String XIAOAI_PKG            = "com.miui.voiceassist";
     public static final String MIUI_HOME_PKG         = "com.miui.home";
     public static final String SYSTEMUI_PKG          = "com.android.systemui";
-    public static final String SETTINGS_PROVIDER_PKG = "com.android.providers.settings";
-    public static final String SYSTEM                = "android";
     public static final String GSB_PKG               = "com.google.android.googlequicksearchbox";
 
+    public static final String XIAOAI_VOICE_SERVICE  = "com.xiaomi.voiceassistant.VoiceService";
     public static final String ACTION_XIAOAI_BLUETOOTH =
             "com.xiaoai.ACTION_BLUETOOTH_START_VOICEASSIST";
     public static final String ACTION_XIAOAI_VOICE_TRIGGER =
@@ -25,11 +24,6 @@ public final class Constants {
     public static final String SECURE_VOICE_RECOG       = "voice_recognition_service";
     public static final String SECURE_ASSIST_STRUCTURE  = "assist_structure_enabled";
     public static final String SECURE_ASSIST_SCREENSHOT = "assist_screenshot_enabled";
-    public static final String SYSTEM_XIAOAI_POWER_KEY  = "long_press_power_launch_xiaoai";
-
-    // AOSP PhoneWindowManager: LONG_PRESS_POWER_ASSISTANT = 5
-    public static final String GLOBAL_POWER_LONG_PRESS = "power_button_long_press";
-    public static final int    LONG_PRESS_POWER_ASSIST = 5;
 
     public static final String GSB_ASSIST_SERVICE =
             "com.google.android.googlequicksearchbox/com.google.android.voiceinteraction.GsaVoiceInteractionService";
@@ -38,7 +32,6 @@ public final class Constants {
 
     public static final String[] REQUIRED_SCOPE = new String[] {
             "system",
-            XIAOAI_PKG,
             GSB_PKG
     };
 }

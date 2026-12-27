@@ -1,7 +1,6 @@
 package io.github.fulu2778.geminimi.ui
 
 import android.content.ComponentName
-import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -10,13 +9,14 @@ import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,14 +26,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,28 +46,37 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.fulu2778.geminimi.AssistBridgeClient
 import io.github.fulu2778.geminimi.Constants
 import io.github.fulu2778.geminimi.ModuleConfig
+import io.github.fulu2778.geminimi.ModuleConfig.NavigationBarAction
 import io.github.fulu2778.geminimi.R
 import io.github.libxposed.service.XposedService
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import top.yukonga.miuix.kmp.window.WindowDialog
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
@@ -98,7 +110,7 @@ class SettingsActivity : ComponentActivity() {
                 )
             }
             MiuixTheme(controller = controller) {
-                GeminiSettingsScreen(activity = this, isDark = isDark)
+                SettingsApp(activity = this, isDark = isDark)
             }
         }
     }
@@ -123,56 +135,32 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    internal fun buildDiagnosticsLines(service: XposedService?): List<String> {
-        val lines = mutableListOf<String>()
-        if (service != null) {
-            try {
-                val scope = service.scope.toSet()
-                val missing = Constants.REQUIRED_SCOPE.filter { it !in scope }
-                if (missing.isEmpty()) {
-                    lines += getString(
-                        R.string.diag_scope_ok,
-                        Constants.REQUIRED_SCOPE.size,
-                        Constants.REQUIRED_SCOPE.size
-                    )
-                } else {
-                    lines += getString(R.string.diag_scope_missing, missing.joinToString(", "))
-                }
-            } catch (_: Throwable) {
-            }
-            try {
-                val count = service.runningTargets.size
-                lines += getString(R.string.diag_targets, count)
-            } catch (_: Throwable) {
+    /** Everything that keeps Gemini or Circle to Search from working, empty when all is well. */
+    internal fun findProblems(service: XposedService, config: SettingsUiState): List<String> {
+        val problems = mutableListOf<String>()
+        val missing = Constants.REQUIRED_SCOPE.toSet() - service.scope.toSet()
+        if (missing.isNotEmpty()) {
+            problems += getString(R.string.problem_scope, missing.joinToString("\n"))
+        }
+        if (googleAppVersion() == null) {
+            problems += getString(R.string.problem_no_google_app)
+        }
+        if (config.geminiEnabled) {
+            val assistant = Settings.Secure.getString(contentResolver, Constants.SECURE_VOICE_INTERACT)
+            if (assistant != Constants.GSB_ASSIST_SERVICE) {
+                problems += getString(R.string.problem_assistant)
             }
         }
-        try {
-            val vis = Settings.Secure.getString(contentResolver, Constants.SECURE_VOICE_INTERACT)
-            lines += if (Constants.GSB_ASSIST_SERVICE == vis) {
-                getString(R.string.diag_assistant_google)
-            } else {
-                getString(R.string.diag_assistant_other, vis ?: "null")
-            }
-        } catch (_: Throwable) {
-        }
-        try {
-            val pi = packageManager.getPackageInfo(Constants.GSB_PKG, 0)
-            lines += getString(
-                R.string.diag_gsa_installed,
-                pi.versionName ?: pi.longVersionCode.toString()
-            )
-        } catch (_: Throwable) {
-            lines += getString(R.string.diag_gsa_missing)
-        }
-        return lines
+        return problems
     }
 
-    internal fun triggerHotReloadAll(
-        service: XposedService?,
-        onBusyChanged: (Boolean) -> Unit,
-        onFinished: () -> Unit
-    ) {
-        if (service == null) return
+    internal fun googleAppVersion(): String? = try {
+        packageManager.getPackageInfo(Constants.GSB_PKG, 0).versionName.orEmpty().substringBefore(".ve")
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    internal fun triggerHotReloadAll(service: XposedService, onBusyChanged: (Boolean) -> Unit) {
         val targets = runCatching { service.runningTargets }.getOrNull()
         if (targets.isNullOrEmpty()) {
             Toast.makeText(this, R.string.toast_hot_reload_none, Toast.LENGTH_SHORT).show()
@@ -189,7 +177,6 @@ class SettingsActivity : ComponentActivity() {
             if (!finished.compareAndSet(false, true)) return@Runnable
             if (isFinishing || isDestroyed) return@Runnable
             onBusyChanged(false)
-            onFinished()
             val done = completed.get()
             val ok = succeeded.get()
             val msg = if (done < total) {
@@ -252,544 +239,463 @@ class SettingsActivity : ComponentActivity() {
     }
 }
 
-private data class SettingsUiState(
+internal data class SettingsUiState(
+    val moduleEnabled: Boolean = ModuleConfig.DEFAULT_MODULE_ENABLED,
     val powerKeyEnabled: Boolean = ModuleConfig.DEFAULT_POWER_KEY_ENABLED,
     val allowLockscreen: Boolean = ModuleConfig.DEFAULT_ALLOW_LOCKSCREEN,
     val longPressMs: Int = ModuleConfig.DEFAULT_POWER_LONG_PRESS_MS,
-    val powerMenuDelayMs: Int = ModuleConfig.DEFAULT_POWER_MENU_DELAY_MS,
+    val powerMenuMs: Int = ModuleConfig.DEFAULT_POWER_MENU_MS,
     val hapticEnabled: Boolean = ModuleConfig.DEFAULT_HAPTIC_ENABLED,
-    val takeoverAllShortcuts: Boolean = ModuleConfig.DEFAULT_TAKEOVER_ALL_SHORTCUTS,
-    val takeoverBtVoice: Boolean = ModuleConfig.DEFAULT_TAKEOVER_BT_VOICE,
-    val guardXiaoAiKeys: Boolean = ModuleConfig.DEFAULT_GUARD_XIAOAI_SYSTEM_KEYS,
-    val visWarmupEnabled: Boolean = ModuleConfig.DEFAULT_VIS_WARMUP_ENABLED,
-    val csEnabled: Boolean = ModuleConfig.DEFAULT_CS_ENABLED,
+    val voiceEntriesEnabled: Boolean = ModuleConfig.DEFAULT_VOICE_ENTRIES_ENABLED,
+    val navigationBarAction: NavigationBarAction = ModuleConfig.DEFAULT_NAVIGATION_BAR_ACTION,
     val spoofEnabled: Boolean = ModuleConfig.DEFAULT_SPOOF_ENABLED,
-    val spoofProfileId: String = ModuleConfig.DEFAULT_SPOOF_PROFILE,
-    val pixelFeaturesEnabled: Boolean = ModuleConfig.DEFAULT_PIXEL_FEATURES_ENABLED,
     val verboseLogging: Boolean = ModuleConfig.DEFAULT_VERBOSE_LOGGING
 ) {
+    val geminiEnabled
+        get() = moduleEnabled && (powerKeyEnabled || voiceEntriesEnabled ||
+            navigationBarAction == NavigationBarAction.GEMINI)
+
     companion object {
-        fun readFrom(prefs: SharedPreferences): SettingsUiState {
-            val longPress = ModuleConfig.clampLongPressMs(
-                prefs.getInt(
-                    ModuleConfig.KEY_POWER_LONG_PRESS_MS,
-                    ModuleConfig.DEFAULT_POWER_LONG_PRESS_MS
-                )
+        fun readFrom(prefs: SharedPreferences) = SettingsUiState(
+            moduleEnabled = prefs.getBoolean(
+                ModuleConfig.KEY_MODULE_ENABLED, ModuleConfig.DEFAULT_MODULE_ENABLED
+            ),
+            powerKeyEnabled = prefs.getBoolean(
+                ModuleConfig.KEY_POWER_KEY_ENABLED, ModuleConfig.DEFAULT_POWER_KEY_ENABLED
+            ),
+            allowLockscreen = prefs.getBoolean(
+                ModuleConfig.KEY_ALLOW_LOCKSCREEN, ModuleConfig.DEFAULT_ALLOW_LOCKSCREEN
+            ),
+            longPressMs = ModuleConfig.readPowerLongPressMs(prefs),
+            powerMenuMs = ModuleConfig.readPowerMenuMs(prefs),
+            hapticEnabled = prefs.getBoolean(
+                ModuleConfig.KEY_HAPTIC_ENABLED, ModuleConfig.DEFAULT_HAPTIC_ENABLED
+            ),
+            voiceEntriesEnabled = prefs.getBoolean(
+                ModuleConfig.KEY_VOICE_ENTRIES_ENABLED, ModuleConfig.DEFAULT_VOICE_ENTRIES_ENABLED
+            ),
+            navigationBarAction = ModuleConfig.readNavigationBarAction(prefs),
+            spoofEnabled = prefs.getBoolean(
+                ModuleConfig.KEY_SPOOF_ENABLED, ModuleConfig.DEFAULT_SPOOF_ENABLED
+            ),
+            verboseLogging = prefs.getBoolean(
+                ModuleConfig.KEY_VERBOSE_LOGGING, ModuleConfig.DEFAULT_VERBOSE_LOGGING
             )
-            val powerMenu = ModuleConfig.clampPowerMenuDelayMs(
-                prefs.getInt(
-                    ModuleConfig.KEY_POWER_MENU_DELAY_MS,
-                    ModuleConfig.DEFAULT_POWER_MENU_DELAY_MS
-                ),
-                longPress
-            )
-            return SettingsUiState(
-                powerKeyEnabled = prefs.getBoolean(
-                    ModuleConfig.KEY_POWER_KEY_ENABLED,
-                    ModuleConfig.DEFAULT_POWER_KEY_ENABLED
-                ),
-                allowLockscreen = prefs.getBoolean(
-                    ModuleConfig.KEY_ALLOW_LOCKSCREEN,
-                    ModuleConfig.DEFAULT_ALLOW_LOCKSCREEN
-                ),
-                longPressMs = longPress,
-                powerMenuDelayMs = powerMenu,
-                hapticEnabled = prefs.getBoolean(
-                    ModuleConfig.KEY_HAPTIC_ENABLED,
-                    ModuleConfig.DEFAULT_HAPTIC_ENABLED
-                ),
-                takeoverAllShortcuts = prefs.getBoolean(
-                    ModuleConfig.KEY_TAKEOVER_ALL_SHORTCUTS,
-                    ModuleConfig.DEFAULT_TAKEOVER_ALL_SHORTCUTS
-                ),
-                takeoverBtVoice = prefs.getBoolean(
-                    ModuleConfig.KEY_TAKEOVER_BT_VOICE,
-                    ModuleConfig.DEFAULT_TAKEOVER_BT_VOICE
-                ),
-                guardXiaoAiKeys = prefs.getBoolean(
-                    ModuleConfig.KEY_GUARD_XIAOAI_SYSTEM_KEYS,
-                    ModuleConfig.DEFAULT_GUARD_XIAOAI_SYSTEM_KEYS
-                ),
-                visWarmupEnabled = prefs.getBoolean(
-                    ModuleConfig.KEY_VIS_WARMUP_ENABLED,
-                    ModuleConfig.DEFAULT_VIS_WARMUP_ENABLED
-                ),
-                csEnabled = prefs.getBoolean(
-                    ModuleConfig.KEY_CS_ENABLED,
-                    ModuleConfig.DEFAULT_CS_ENABLED
-                ),
-                spoofEnabled = prefs.getBoolean(
-                    ModuleConfig.KEY_SPOOF_ENABLED,
-                    ModuleConfig.DEFAULT_SPOOF_ENABLED
-                ),
-                spoofProfileId = ModuleConfig.resolveProfile(
-                    prefs.getString(
-                        ModuleConfig.KEY_SPOOF_PROFILE,
-                        ModuleConfig.DEFAULT_SPOOF_PROFILE
-                    )
-                ).id,
-                pixelFeaturesEnabled = prefs.getBoolean(
-                    ModuleConfig.KEY_PIXEL_FEATURES_ENABLED,
-                    ModuleConfig.DEFAULT_PIXEL_FEATURES_ENABLED
-                ),
-                verboseLogging = prefs.getBoolean(
-                    ModuleConfig.KEY_VERBOSE_LOGGING,
-                    ModuleConfig.DEFAULT_VERBOSE_LOGGING
-                )
-            )
-        }
+        )
     }
 }
 
 @Composable
-private fun GeminiSettingsScreen(activity: SettingsActivity, isDark: Boolean) {
-    var service by remember { mutableStateOf(XposedServiceBridge.getService()) }
-    var remotePrefs by remember { mutableStateOf<SharedPreferences?>(null) }
+private fun SettingsApp(activity: SettingsActivity, isDark: Boolean) {
+    var service by remember { mutableStateOf<XposedService?>(null) }
+    var prefs by remember { mutableStateOf<SharedPreferences?>(null) }
     var prefsError by remember { mutableStateOf<String?>(null) }
-    var uiState by remember { mutableStateOf(SettingsUiState()) }
-    var hideIcon by remember { mutableStateOf(activity.isLauncherIconHidden()) }
-    var hotReloadBusy by remember { mutableStateOf(false) }
-    var diagRefreshKey by remember { mutableIntStateOf(0) }
+    var config by remember { mutableStateOf(SettingsUiState()) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val listener = XposedServiceBridge.Listener { bound ->
             activity.runOnUiThread {
-                service = bound
-                if (bound == null) {
-                    remotePrefs = null
-                    prefsError = null
-                } else {
-                    runCatching { bound.getRemotePreferences(Constants.PREFS_GROUP) }
-                        .onSuccess { p ->
-                            remotePrefs = p
-                            prefsError = null
-                            uiState = SettingsUiState.readFrom(p)
-                        }
-                        .onFailure { e ->
-                            remotePrefs = null
-                            prefsError = e.message ?: e.toString()
-                        }
+                val result = bound?.let {
+                    runCatching { it.getRemotePreferences(Constants.PREFS_GROUP) }
                 }
-                diagRefreshKey++
+                service = bound
+                prefs = result?.getOrNull()
+                prefsError = result?.exceptionOrNull()?.toString()
+                prefs?.let { config = SettingsUiState.readFrom(it) }
             }
         }
         XposedServiceBridge.addListener(listener)
         onDispose { XposedServiceBridge.removeListener(listener) }
     }
 
-    val connected = remotePrefs != null
-    val diagLines = remember(service, diagRefreshKey) {
-        activity.buildDiagnosticsLines(service)
+    val edit: (SharedPreferences.Editor.() -> Unit) -> Unit = { change ->
+        prefs?.let {
+            it.edit().apply(change).apply()
+            config = SettingsUiState.readFrom(it)
+        }
     }
 
-    val scrollBehavior = MiuixScrollBehavior()
-    val barState = scrollBehavior.state
-    val onOverscrollOffset: (Float) -> Unit = remember(barState) {
-        { offset -> barState.overscrollOffset = offset }
+    if (showAdvanced) {
+        BackHandler { showAdvanced = false }
+        AdvancedScreen(
+            activity = activity,
+            service = service.takeIf { prefs != null },
+            config = config,
+            edit = edit,
+            onReset = {
+                prefs?.let {
+                    ModuleConfig.resetToDefaults(it)
+                    config = SettingsUiState.readFrom(it)
+                }
+            },
+            onBack = { showAdvanced = false }
+        )
+    } else {
+        MainScreen(
+            activity = activity,
+            isDark = isDark,
+            service = service,
+            prefsError = prefsError,
+            connected = prefs != null,
+            config = config,
+            edit = edit,
+            onOpenAdvanced = { showAdvanced = true }
+        )
     }
+}
 
-    val profileLabels = remember {
-        ModuleConfig.DEVICE_PROFILES.map { it.displayName }
-    }
+@Composable
+private fun MainScreen(
+    activity: SettingsActivity,
+    isDark: Boolean,
+    service: XposedService?,
+    prefsError: String?,
+    connected: Boolean,
+    config: SettingsUiState,
+    edit: (SharedPreferences.Editor.() -> Unit) -> Unit,
+    onOpenAdvanced: () -> Unit
+) {
+    val moduleOn = connected && config.moduleEnabled
+    val powerKeyOn = moduleOn && config.powerKeyEnabled
 
-    fun editBool(key: String, value: Boolean, update: (SettingsUiState) -> SettingsUiState) {
-        val p = remotePrefs ?: return
-        uiState = update(uiState)
-        p.edit().putBoolean(key, value).apply()
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = stringResource(R.string.app_name),
-                scrollBehavior = scrollBehavior
+    SettingsPage(title = stringResource(R.string.app_name)) {
+        StatusCard(activity, isDark, service, prefsError, config)
+        Spacer(modifier = Modifier.height(12.dp))
+        SettingsCard {
+            SwitchPreference(
+                title = stringResource(R.string.pref_module_enabled),
+                summary = stringResource(R.string.pref_module_enabled_desc),
+                checked = config.moduleEnabled,
+                enabled = connected,
+                onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_MODULE_ENABLED, it) } }
             )
         }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .scrollEndHaptic()
-                .overScrollVertical(onOffsetChanged = onOverscrollOffset)
-                .nestedScroll(scrollBehavior.nestedScrollConnection),
-            overscrollEffect = null,
-            contentPadding = PaddingValues(
-                top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = innerPadding.calculateBottomPadding() + 28.dp
+
+        SmallTitle(text = stringResource(R.string.section_power_key))
+        SettingsCard {
+            SwitchPreference(
+                title = stringResource(R.string.pref_power_key_enabled),
+                summary = stringResource(R.string.pref_power_key_enabled_desc),
+                checked = config.powerKeyEnabled,
+                enabled = moduleOn,
+                onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_POWER_KEY_ENABLED, it) } }
             )
-        ) {
-            // Card 1: Dashboard & Self-Check
-            item(key = "dashboard") {
-                val statusColor = when {
-                    connected -> if (isDark) Color(0xFF36D167) else Color(0xFF26A44E)
-                    else -> if (isDark) Color(0xFFFFB21D) else Color(0xFFC38000)
-                }
-                val statusTitle = when {
-                    service != null && prefsError == null -> stringResource(
-                        R.string.status_active,
-                        service!!.frameworkName,
-                        service!!.frameworkVersion,
-                        service!!.apiVersion
-                    )
-                    prefsError != null -> stringResource(R.string.status_prefs_error, prefsError!!)
-                    else -> stringResource(R.string.status_inactive)
-                }
+            DurationSlider(
+                title = stringResource(R.string.pref_long_press_ms),
+                valueMs = config.longPressMs,
+                minMs = ModuleConfig.MIN_POWER_LONG_PRESS_MS,
+                maxMs = ModuleConfig.MAX_POWER_LONG_PRESS_MS,
+                stepMs = 50,
+                enabled = powerKeyOn,
+                onValueCommitted = { edit { putInt(ModuleConfig.KEY_POWER_LONG_PRESS_MS, it) } }
+            )
+            DurationSlider(
+                title = stringResource(R.string.pref_power_menu_ms),
+                valueMs = config.powerMenuMs,
+                minMs = ModuleConfig.MIN_POWER_MENU_MS,
+                maxMs = ModuleConfig.MAX_POWER_MENU_MS,
+                stepMs = 100,
+                enabled = powerKeyOn,
+                onValueCommitted = { edit { putInt(ModuleConfig.KEY_POWER_MENU_MS, it) } }
+            )
+            SwitchPreference(
+                title = stringResource(R.string.pref_allow_lockscreen),
+                summary = stringResource(R.string.pref_allow_lockscreen_summary),
+                checked = config.allowLockscreen,
+                enabled = powerKeyOn,
+                onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_ALLOW_LOCKSCREEN, it) } }
+            )
+        }
 
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(statusColor)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = statusTitle,
-                                style = MiuixTheme.textStyles.headline1,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MiuixTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        if (diagLines.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            diagLines.forEach { line ->
-                                Text(
-                                    text = line,
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.padding(vertical = 2.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            TextButton(
-                                text = stringResource(R.string.action_hot_reload),
-                                onClick = {
-                                    activity.triggerHotReloadAll(
-                                        service = service,
-                                        onBusyChanged = { hotReloadBusy = it },
-                                        onFinished = { diagRefreshKey++ }
-                                    )
-                                },
-                                enabled = connected && !hotReloadBusy,
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                minHeight = 42.dp,
-                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                text = stringResource(R.string.action_test_gemini),
-                                onClick = { activity.triggerSelfTest(circleToSearch = false) },
-                                enabled = connected,
-                                minHeight = 42.dp,
-                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                text = stringResource(R.string.action_test_cs),
-                                onClick = { activity.triggerSelfTest(circleToSearch = true) },
-                                enabled = connected,
-                                minHeight = 42.dp,
-                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+        SmallTitle(text = stringResource(R.string.section_other_entries))
+        SettingsCard {
+            SwitchPreference(
+                title = stringResource(R.string.pref_voice_entries),
+                summary = stringResource(R.string.pref_voice_entries_desc),
+                checked = config.voiceEntriesEnabled,
+                enabled = moduleOn,
+                onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_VOICE_ENTRIES_ENABLED, it) } }
+            )
+            // In the order of NavigationBarAction.
+            WindowDropdownPreference(
+                items = listOf(
+                    stringResource(R.string.navigation_bar_gemini),
+                    stringResource(R.string.navigation_bar_cs),
+                    stringResource(R.string.navigation_bar_system)
+                ),
+                selectedIndex = config.navigationBarAction.ordinal,
+                title = stringResource(R.string.pref_navigation_bar),
+                enabled = moduleOn,
+                onSelectedIndexChange = {
+                    edit {
+                        putString(
+                            ModuleConfig.KEY_NAVIGATION_BAR_ACTION,
+                            NavigationBarAction.entries[it].name
+                        )
                     }
                 }
-            }
+            )
+        }
 
-            // Section 2: Power Key & Gemini Overlay
-            item(key = "sec_power_title") {
-                SmallTitle(text = stringResource(R.string.section_power_key))
-            }
-            item(key = "sec_power_card") {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                ) {
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_power_key_enabled),
-                        checked = uiState.powerKeyEnabled,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_POWER_KEY_ENABLED, checked) {
-                                it.copy(powerKeyEnabled = checked)
-                            }
-                        }
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_allow_lockscreen),
-                        summary = stringResource(R.string.pref_allow_lockscreen_desc),
-                        checked = uiState.allowLockscreen,
-                        enabled = connected && uiState.powerKeyEnabled,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_ALLOW_LOCKSCREEN, checked) {
-                                it.copy(allowLockscreen = checked)
-                            }
-                        }
-                    )
-                    MiuixSliderPreferenceItem(
-                        title = stringResource(R.string.pref_long_press_ms),
-                        valueText = stringResource(R.string.value_ms, uiState.longPressMs),
-                        value = uiState.longPressMs.toFloat(),
-                        valueRange = ModuleConfig.MIN_POWER_LONG_PRESS_MS.toFloat()..
-                            ModuleConfig.MAX_POWER_LONG_PRESS_MS.toFloat(),
-                        step = 50,
-                        enabled = connected && uiState.powerKeyEnabled,
-                        onValueChange = { snapped ->
-                            val p = remotePrefs ?: return@MiuixSliderPreferenceItem
-                            val clampedLong = ModuleConfig.clampLongPressMs(snapped)
-                            val clampedMenu = ModuleConfig.clampPowerMenuDelayMs(
-                                uiState.powerMenuDelayMs, clampedLong
-                            )
-                            uiState = uiState.copy(
-                                longPressMs = clampedLong,
-                                powerMenuDelayMs = clampedMenu
-                            )
-                            p.edit()
-                                .putInt(ModuleConfig.KEY_POWER_LONG_PRESS_MS, clampedLong)
-                                .putInt(ModuleConfig.KEY_POWER_MENU_DELAY_MS, clampedMenu)
-                                .apply()
-                        }
-                    )
-                    MiuixSliderPreferenceItem(
-                        title = stringResource(R.string.pref_power_menu_delay_ms),
-                        valueText = stringResource(R.string.value_ms, uiState.powerMenuDelayMs),
-                        value = uiState.powerMenuDelayMs.toFloat(),
-                        valueRange = ModuleConfig.MIN_POWER_MENU_DELAY_MS.toFloat()..
-                            ModuleConfig.MAX_POWER_MENU_DELAY_MS.toFloat(),
-                        step = 250,
-                        enabled = connected && uiState.powerKeyEnabled,
-                        onValueChange = { snapped ->
-                            val p = remotePrefs ?: return@MiuixSliderPreferenceItem
-                            val clampedMenu = ModuleConfig.clampPowerMenuDelayMs(
-                                snapped, uiState.longPressMs
-                            )
-                            uiState = uiState.copy(powerMenuDelayMs = clampedMenu)
-                            p.edit().putInt(ModuleConfig.KEY_POWER_MENU_DELAY_MS, clampedMenu).apply()
-                        }
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_haptic_enabled),
-                        checked = uiState.hapticEnabled,
-                        enabled = connected && uiState.powerKeyEnabled,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_HAPTIC_ENABLED, checked) {
-                                it.copy(hapticEnabled = checked)
-                            }
-                        }
-                    )
-                }
-            }
+        Spacer(modifier = Modifier.height(12.dp))
+        SettingsCard {
+            SwitchPreference(
+                title = stringResource(R.string.pref_haptic_enabled),
+                checked = config.hapticEnabled,
+                enabled = connected && config.geminiEnabled,
+                onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_HAPTIC_ENABLED, it) } }
+            )
+            ArrowPreference(
+                title = stringResource(R.string.section_advanced),
+                onClick = onOpenAdvanced
+            )
+        }
+    }
+}
 
-            // Section 3: Complete XiaoAi Replacement
-            item(key = "sec_takeover_title") {
-                SmallTitle(text = stringResource(R.string.section_takeover))
-            }
-            item(key = "sec_takeover_card") {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                ) {
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_takeover_all_shortcuts),
-                        summary = stringResource(R.string.pref_takeover_all_shortcuts_desc),
-                        checked = uiState.takeoverAllShortcuts,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_TAKEOVER_ALL_SHORTCUTS, checked) {
-                                it.copy(takeoverAllShortcuts = checked)
-                            }
-                        }
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_takeover_bt_voice),
-                        summary = stringResource(R.string.pref_takeover_bt_voice_desc),
-                        checked = uiState.takeoverBtVoice,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_TAKEOVER_BT_VOICE, checked) {
-                                it.copy(takeoverBtVoice = checked)
-                            }
-                        }
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_guard_xiaoai_keys),
-                        checked = uiState.guardXiaoAiKeys,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_GUARD_XIAOAI_SYSTEM_KEYS, checked) {
-                                it.copy(guardXiaoAiKeys = checked)
-                            }
-                        }
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_vis_warmup),
-                        checked = uiState.visWarmupEnabled,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_VIS_WARMUP_ENABLED, checked) {
-                                it.copy(visWarmupEnabled = checked)
-                            }
-                        }
-                    )
-                }
-            }
+@Composable
+private fun AdvancedScreen(
+    activity: SettingsActivity,
+    service: XposedService?,
+    config: SettingsUiState,
+    edit: (SharedPreferences.Editor.() -> Unit) -> Unit,
+    onReset: () -> Unit,
+    onBack: () -> Unit
+) {
+    var hideIcon by remember { mutableStateOf(activity.isLauncherIconHidden()) }
+    var reloading by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
+    val connected = service != null
 
-            // Section 4: Circle to Search & Pixel Experience
-            item(key = "sec_cs_title") {
-                SmallTitle(text = stringResource(R.string.section_circle_to_search))
-            }
-            item(key = "sec_cs_card") {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                ) {
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_cs_enabled),
-                        checked = uiState.csEnabled,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_CS_ENABLED, checked) {
-                                it.copy(csEnabled = checked)
-                            }
-                        }
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_spoof_enabled),
-                        summary = stringResource(R.string.pref_spoof_enabled_desc),
-                        checked = uiState.spoofEnabled,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_SPOOF_ENABLED, checked) {
-                                it.copy(spoofEnabled = checked)
-                            }
-                        }
-                    )
-                    WindowDropdownPreference(
-                        title = stringResource(R.string.pref_spoof_profile),
-                        items = profileLabels,
-                        selectedIndex = ModuleConfig.profileIndex(uiState.spoofProfileId),
-                        enabled = connected && uiState.spoofEnabled,
-                        onSelectedIndexChange = { index ->
-                            val p = remotePrefs ?: return@WindowDropdownPreference
-                            val id = ModuleConfig.DEVICE_PROFILES
-                                .getOrElse(index) { ModuleConfig.DEVICE_PROFILES[0] }.id
-                            uiState = uiState.copy(spoofProfileId = id)
-                            p.edit().putString(ModuleConfig.KEY_SPOOF_PROFILE, id).apply()
-                        }
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_pixel_features_enabled),
-                        summary = stringResource(R.string.pref_pixel_features_desc),
-                        checked = uiState.pixelFeaturesEnabled,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_PIXEL_FEATURES_ENABLED, checked) {
-                                it.copy(pixelFeaturesEnabled = checked)
-                            }
-                        }
-                    )
+    SettingsPage(title = stringResource(R.string.section_advanced), onBack = onBack) {
+        SettingsCard {
+            SwitchPreference(
+                title = stringResource(R.string.pref_spoof_enabled),
+                summary = stringResource(R.string.pref_spoof_enabled_desc),
+                checked = config.spoofEnabled,
+                enabled = connected && config.moduleEnabled,
+                onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_SPOOF_ENABLED, it) } }
+            )
+            SwitchPreference(
+                title = stringResource(R.string.pref_hide_launcher_icon),
+                summary = stringResource(R.string.pref_hide_launcher_icon_desc),
+                checked = hideIcon,
+                onCheckedChange = {
+                    activity.setLauncherIconHidden(it)
+                    hideIcon = activity.isLauncherIconHidden()
                 }
+            )
+        }
+
+        SmallTitle(text = stringResource(R.string.section_troubleshooting))
+        SettingsCard {
+            ArrowPreference(
+                title = stringResource(R.string.action_test_gemini),
+                enabled = connected && config.geminiEnabled,
+                onClick = { activity.triggerSelfTest(circleToSearch = false) }
+            )
+            ArrowPreference(
+                title = stringResource(R.string.action_test_cs),
+                enabled = connected && config.moduleEnabled &&
+                    config.navigationBarAction == NavigationBarAction.CIRCLE_TO_SEARCH,
+                onClick = { activity.triggerSelfTest(circleToSearch = true) }
+            )
+            ArrowPreference(
+                title = stringResource(R.string.action_hot_reload),
+                summary = stringResource(R.string.action_hot_reload_desc),
+                enabled = connected && !reloading,
+                onClick = { service?.let { activity.triggerHotReloadAll(it) { busy -> reloading = busy } } }
+            )
+            SwitchPreference(
+                title = stringResource(R.string.pref_verbose_logging),
+                summary = stringResource(R.string.pref_verbose_logging_desc),
+                checked = config.verboseLogging,
+                enabled = connected,
+                onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_VERBOSE_LOGGING, it) } }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        SettingsCard {
+            ArrowPreference(
+                title = stringResource(R.string.action_reset_defaults),
+                enabled = connected,
+                onClick = { confirmReset = true }
+            )
+        }
+    }
+
+    WindowDialog(
+        show = confirmReset,
+        title = stringResource(R.string.action_reset_defaults),
+        summary = stringResource(R.string.reset_confirm),
+        onDismissRequest = { confirmReset = false }
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(
+                text = stringResource(android.R.string.cancel),
+                onClick = { confirmReset = false },
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                text = stringResource(R.string.action_reset),
+                onClick = {
+                    confirmReset = false
+                    onReset()
+                    Toast.makeText(activity, R.string.toast_reset_done, Toast.LENGTH_SHORT).show()
+                },
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusCard(
+    activity: SettingsActivity,
+    isDark: Boolean,
+    service: XposedService?,
+    prefsError: String?,
+    config: SettingsUiState
+) {
+    // The assistant and the installed Google App can change while this screen is in the background.
+    var resumeCount by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        resumeCount++
+        onPauseOrDispose {}
+    }
+    val problems = remember(service, config, resumeCount) {
+        service?.let { activity.findProblems(it, config) }.orEmpty()
+    }
+
+    val ok = if (isDark) Color(0xFF36D167) else Color(0xFF26A44E)
+    val warning = if (isDark) Color(0xFFFFB21D) else Color(0xFFC38000)
+    val (color, title, detail) = when {
+        service == null -> Triple(
+            warning,
+            stringResource(R.string.status_inactive),
+            stringResource(R.string.status_inactive_desc)
+        )
+        prefsError != null -> Triple(warning, stringResource(R.string.status_prefs_error), prefsError)
+        !config.moduleEnabled -> Triple(
+            MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            stringResource(R.string.status_disabled),
+            stringResource(R.string.status_disabled_desc)
+        )
+        problems.isNotEmpty() -> Triple(
+            warning, stringResource(R.string.status_problem), problems.joinToString("\n")
+        )
+        else -> Triple(
+            ok,
+            stringResource(R.string.status_ok),
+            stringResource(
+                R.string.status_ok_desc,
+                "${service.frameworkName} ${service.frameworkVersion}",
+                activity.googleAppVersion().orEmpty()
+            )
+        )
+    }
+
+    SettingsCard {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(color))
+            Spacer(modifier = Modifier.width(14.dp))
+            Column {
                 Text(
-                    text = stringResource(R.string.note_spoof_restart),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp)
+                    text = title,
+                    style = MiuixTheme.textStyles.headline1,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface
                 )
-            }
-
-            // Section 5: App & Maintenance
-            item(key = "sec_maint_title") {
-                SmallTitle(text = stringResource(R.string.section_diagnostics))
-            }
-            item(key = "sec_maint_card") {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                ) {
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_hide_launcher_icon),
-                        summary = stringResource(R.string.pref_hide_launcher_icon_desc),
-                        checked = hideIcon,
-                        onCheckedChange = { checked ->
-                            hideIcon = checked
-                            activity.setLauncherIconHidden(checked)
-                        }
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.pref_verbose_logging),
-                        checked = uiState.verboseLogging,
-                        enabled = connected,
-                        onCheckedChange = { checked ->
-                            editBool(ModuleConfig.KEY_VERBOSE_LOGGING, checked) {
-                                it.copy(verboseLogging = checked)
-                            }
-                        }
-                    )
-                    ArrowPreference(
-                        title = stringResource(R.string.action_reset_defaults),
-                        enabled = connected,
-                        onClick = {
-                            val p = remotePrefs ?: return@ArrowPreference
-                            ModuleConfig.resetToDefaults(p)
-                            uiState = SettingsUiState.readFrom(p)
-                            Toast.makeText(
-                                activity as Context,
-                                R.string.toast_reset_done,
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    )
-                }
+                Text(
+                    text = detail,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
             }
         }
     }
 }
 
 @Composable
-private fun MiuixSliderPreferenceItem(
+private fun SettingsPage(
     title: String,
-    valueText: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    step: Int,
-    enabled: Boolean,
-    summary: String? = null,
-    onValueChange: (Int) -> Unit
+    onBack: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(
+    val scrollBehavior = MiuixScrollBehavior()
+    Scaffold(
+        topBar = {
+            SmallTopAppBar(
+                title = title,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Back),
+                                contentDescription = stringResource(R.string.action_back),
+                                tint = MiuixTheme.colorScheme.onBackground
+                            )
+                        }
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical()
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .verticalScroll(rememberScrollState(), overscrollEffect = null)
+                .padding(
+                    PaddingValues(
+                        top = innerPadding.calculateTopPadding() + 8.dp,
+                        bottom = innerPadding.calculateBottomPadding() + 28.dp
+                    )
+                ),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+            .padding(horizontal = 12.dp),
+        content = content
+    )
+}
+
+/** Shows the value while dragging and saves it once when released. */
+@Composable
+private fun DurationSlider(
+    title: String,
+    valueMs: Int,
+    minMs: Int,
+    maxMs: Int,
+    stepMs: Int,
+    enabled: Boolean,
+    onValueCommitted: (Int) -> Unit
+) {
+    var dragged by remember(valueMs) { mutableFloatStateOf(valueMs.toFloat()) }
+    // Read from the state on every call: a tap changes and commits before recomposition.
+    fun snapped() = (dragged / stepMs).roundToInt() * stepMs
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = title,
                 style = MiuixTheme.textStyles.headline1,
+                fontWeight = FontWeight.Medium,
                 color = if (enabled) {
                     MiuixTheme.colorScheme.onSurface
                 } else {
@@ -798,34 +704,22 @@ private fun MiuixSliderPreferenceItem(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = valueText,
+                text = stringResource(R.string.value_seconds, snapped() / 1000f),
                 style = MiuixTheme.textStyles.body2,
                 color = if (enabled) {
-                    MiuixTheme.colorScheme.primary
+                    MiuixTheme.colorScheme.onSurfaceVariantSummary
                 } else {
                     MiuixTheme.colorScheme.disabledOnSecondaryVariant
                 }
             )
         }
-        if (!summary.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = summary,
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-            )
-        }
         Spacer(modifier = Modifier.height(10.dp))
         Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = { raw ->
-                val snapped = ((raw / step).roundToInt() * step)
-                    .coerceIn(valueRange.start.roundToInt(), valueRange.endInclusive.roundToInt())
-                onValueChange(snapped)
-            },
-            valueRange = valueRange,
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth()
+            value = dragged,
+            onValueChange = { dragged = it },
+            onValueChangeFinished = { onValueCommitted(snapped()) },
+            valueRange = minMs.toFloat()..maxMs.toFloat(),
+            enabled = enabled
         )
     }
 }
