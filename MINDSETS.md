@@ -67,7 +67,8 @@
   - 小爱 `VoiceService` 同时承接小白条手势（`ACTION_ASSIST` + `voice_assist_start_from_key=double_click_and_long_click_fullscreen_gesture_line`）、蓝牙耳机（`com.xiaoai.ACTION_BLUETOOTH_START_VOICEASSIST`）、线控（`ACTION_VOICE_COMMAND`）和语音唤醒（`com.miui.voicetrigger.ACTION_VOICE_TRIGGER_START_VOICEASSIST`）。
   - 早期版本在小爱的 `onStartCommand` 里拦截。这些入口用 `startForegroundService` 启动小爱，拦截后没有前台通知，约 30 秒后小爱因 `ForegroundServiceDidNotStartInTimeException` 崩溃。在启动之前分流就没有这个问题，也不需要跨进程提权。
   - 只处理系统应用发起的请求，避免第三方应用借小爱的导出服务弹出 Gemini。
-- **开关互不影响**：小白条只看自己的三选一，耳机和语音唤醒只看语音入口开关，来自电源键的请求交还给小爱。关闭某个开关，对应入口就回到系统原来的行为。
+- **长按小白条的前提**：手势由桌面识别，只有显示提示线（`hide_gesture_line=0`）且 `NavLongPress` 是 `VoiceAssistant*` 时才会启动小爱，模块也才接得到。使用经典导航键（`force_fsg_nav_bar=0`）时，对应入口是 `long_press_home_key`，由系统按 `Settings.System` 里的同名设置启动小爱，走同一个三选一。设置页读取这些值，接不到时把选项变灰并说明原因。
+- **开关互不影响**：小白条和主屏幕键只看自己的三选一，耳机和语音唤醒只看语音入口开关，来自电源键的请求交还给小爱。关闭某个开关，对应入口就回到系统原来的行为。
 - **助手设置（`ConfigSync`）**：
   - 改动前把 `assistant`、`voice_interaction_service`、`voice_recognition_service`、`assist_structure_enabled`、`assist_screenshot_enabled` 存到 `/data/system/geminimi_original_settings.json`。不用 `Settings` 表保存，因为所有应用都能读到。
   - 恢复时只改仍等于模块写入值的项，不覆盖用户后来的选择。

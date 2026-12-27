@@ -33,7 +33,7 @@ public class HookPolicyTest {
     @Test
     public void routesNavigationBarByItsOwnOptionOnly() {
         for (boolean voiceEntries : new boolean[]{true, false}) {
-            for (String startFrom : new String[]{GESTURE_LINE, null}) {
+            for (String startFrom : new String[]{GESTURE_LINE, "long_press_home_key", null}) {
                 assertEquals(VoiceIntentRoute.GEMINI, HookPolicy.classifyXiaoAiVoiceIntent(
                         Intent.ACTION_ASSIST, startFrom, NavigationBarAction.GEMINI, voiceEntries));
                 assertEquals(VoiceIntentRoute.CIRCLE_TO_SEARCH, HookPolicy.classifyXiaoAiVoiceIntent(

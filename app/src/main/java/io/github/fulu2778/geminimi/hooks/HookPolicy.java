@@ -19,6 +19,7 @@ final class HookPolicy {
 
     private static final String POWER_KEY_ORIGIN = "long_press_power_key";
     private static final String GESTURE_LINE_ORIGIN = "gesture_line";
+    private static final String HOME_KEY_ORIGIN = "long_press_home_key";
 
     private static final Set<String> CONTEXTUAL_SEARCH_CALLERS = Set.of(
             Constants.MIUI_HOME_PKG,
@@ -69,7 +70,8 @@ final class HookPolicy {
     static VoiceIntentRoute classifyXiaoAiVoiceIntent(String action, String startFrom,
             NavigationBarAction navigationBarAction, boolean voiceEntriesEnabled) {
         if (Intent.ACTION_ASSIST.equals(action)) {
-            if (startFrom == null || startFrom.contains(GESTURE_LINE_ORIGIN)) {
+            if (startFrom == null || startFrom.contains(GESTURE_LINE_ORIGIN)
+                    || startFrom.equals(HOME_KEY_ORIGIN)) {
                 switch (navigationBarAction) {
                     case GEMINI: return VoiceIntentRoute.GEMINI;
                     case CIRCLE_TO_SEARCH: return VoiceIntentRoute.CIRCLE_TO_SEARCH;

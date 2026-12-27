@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -90,6 +91,9 @@ class SettingsActivity : ComponentActivity() {
         private const val HOT_RELOAD_TIMEOUT_MS = 3000L
         private const val LAUNCHER_ALIAS_CLASS =
             "io.github.fulu2778.geminimi.ui.SettingsLauncherAlias"
+        /** Home key functions that HyperOS runs by starting XiaoAi. */
+        private val XIAOAI_HOME_KEY_FUNCTIONS =
+            setOf("launch_voice_assistant", "launch_xiaoai_screen_identification")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -152,6 +156,31 @@ class SettingsActivity : ComponentActivity() {
             }
         }
         return problems
+    }
+
+    /** Whether the phone uses gestures, with a gesture line, rather than navigation buttons. */
+    internal fun usesGestureNavigation(): Boolean =
+        Settings.Global.getInt(contentResolver, "force_fsg_nav_bar", 0) != 0
+
+    /**
+     * Why HyperOS does not hand a long press of the gesture line or home button to XiaoAi, or null
+     * if it does. The module can only take over what XiaoAi would receive.
+     */
+    @StringRes
+    internal fun findNavigationBarProblem(): Int? {
+        if (!usesGestureNavigation()) {
+            val homeKey = Settings.System.getString(contentResolver, "long_press_home_key")
+            return if (homeKey in XIAOAI_HOME_KEY_FUNCTIONS) null else R.string.home_key_long_press_off
+        }
+        val longPress = Settings.Secure.getString(contentResolver, "NavLongPress")
+        return when {
+            Settings.Global.getInt(contentResolver, "hide_gesture_line", 0) != 0 ->
+                R.string.navigation_bar_hidden
+            // Unset means the default, which is XiaoAi. Its functions are all named VoiceAssistant*.
+            longPress != null && !longPress.startsWith("VoiceAssistant") ->
+                R.string.navigation_bar_long_press_off
+            else -> null
+        }
     }
 
     internal fun googleAppVersion(): String? = try {
@@ -358,6 +387,9 @@ private fun MainScreen(
 ) {
     val moduleOn = connected && config.moduleEnabled
     val powerKeyOn = moduleOn && config.powerKeyEnabled
+    val resumeCount = rememberResumeCount()
+    val gestureNavigation = remember(resumeCount) { activity.usesGestureNavigation() }
+    val navigationBarProblem = remember(resumeCount) { activity.findNavigationBarProblem() }
 
     SettingsPage(title = stringResource(R.string.app_name)) {
         StatusCard(activity, isDark, service, prefsError, config)
@@ -425,8 +457,11 @@ private fun MainScreen(
                     stringResource(R.string.navigation_bar_system)
                 ),
                 selectedIndex = config.navigationBarAction.ordinal,
-                title = stringResource(R.string.pref_navigation_bar),
-                enabled = moduleOn,
+                title = stringResource(
+                    if (gestureNavigation) R.string.pref_navigation_bar else R.string.pref_home_key
+                ),
+                summary = navigationBarProblem?.let { stringResource(it) },
+                enabled = moduleOn && navigationBarProblem == null,
                 onSelectedIndexChange = {
                     edit {
                         putString(
@@ -552,6 +587,17 @@ private fun AdvancedScreen(
     }
 }
 
+/** Changes on every resume, to read again what may change while this screen is in the background. */
+@Composable
+private fun rememberResumeCount(): Int {
+    var count by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        count++
+        onPauseOrDispose {}
+    }
+    return count
+}
+
 @Composable
 private fun StatusCard(
     activity: SettingsActivity,
@@ -560,12 +606,7 @@ private fun StatusCard(
     prefsError: String?,
     config: SettingsUiState
 ) {
-    // The assistant and the installed Google App can change while this screen is in the background.
-    var resumeCount by remember { mutableIntStateOf(0) }
-    LifecycleResumeEffect(Unit) {
-        resumeCount++
-        onPauseOrDispose {}
-    }
+    val resumeCount = rememberResumeCount()
     val problems = remember(service, config, resumeCount) {
         service?.let { activity.findProblems(it, config) }.orEmpty()
     }

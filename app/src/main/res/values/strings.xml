@@ -30,9 +30,13 @@
     <string name="pref_voice_entries">Headset and wake word open Gemini</string>
     <string name="pref_voice_entries_desc">Covers Bluetooth and wired headset buttons, the AI key and the XiaoAi wake word. XiaoAi responds when this is off</string>
     <string name="pref_navigation_bar">Long press the navigation bar</string>
+    <string name="pref_home_key">Long press the home button</string>
     <string name="navigation_bar_gemini">Open Gemini</string>
     <string name="navigation_bar_cs">Circle to Search</string>
     <string name="navigation_bar_system">System default (XiaoAi)</string>
+    <string name="navigation_bar_hidden">Unavailable: turn off “Hide full screen indicator” in Settings > Home screen > System navigation</string>
+    <string name="navigation_bar_long_press_off">Unavailable: set “Press and hold full screen indicator” to XiaoAi in Settings > Home screen > System navigation</string>
+    <string name="home_key_long_press_off">Unavailable: set “Press and hold Home button” to XiaoAi in Settings > Home screen > System navigation</string>
     <string name="pref_haptic_enabled">Vibrate when Gemini opens</string>
 
     <string name="section_advanced">Advanced</string>
