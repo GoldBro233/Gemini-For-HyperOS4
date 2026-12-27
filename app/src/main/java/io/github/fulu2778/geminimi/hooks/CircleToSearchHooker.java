@@ -216,6 +216,93 @@ public final class CircleToSearchHooker {
         return null;
     }
 
+    /**
+     * Triggers Circle to Search directly from inside system_server (used by module self-test)
+     * with BYPASS active and full exception unwrapping.
+     */
+    public static boolean triggerFromSystemServer(XposedModule module, int entryPoint) {
+        if (!ModuleConfig.isCircleToSearchEnabled(module)) {
+            log(module, "triggerFromSystemServer skipped: Circle to Search disabled by config");
+            return false;
+        }
+        try {
+            return withPermissionBypass(() -> {
+                long token = Binder.clearCallingIdentity();
+                try {
+                    return invokeContextualSearchDirect(module, entryPoint);
+                } finally {
+                    Binder.restoreCallingIdentity(token);
+                }
+            });
+        } catch (Throwable t) {
+            Throwable root = (t instanceof java.lang.reflect.InvocationTargetException
+                    && t.getCause() != null) ? t.getCause() : t;
+            log(module, "triggerFromSystemServer failed: " + root);
+            return false;
+        }
+    }
+
+    private static boolean invokeContextualSearchDirect(XposedModule module, int entryPoint)
+            throws Throwable {
+        android.os.IBinder cs = (android.os.IBinder)
+                AssistBridgeClient.serviceManagerGet("contextual_search");
+        if (cs == null) {
+            log(module, "contextual_search service is null");
+            return false;
+        }
+        Class<?> stubClass = Class.forName(
+                "android.app.contextualsearch.IContextualSearchManager$Stub",
+                false, sSystemServerClassLoader);
+        Object icsm = stubClass.getMethod("asInterface", android.os.IBinder.class)
+                .invoke(null, cs);
+        if (icsm == null) return false;
+
+        // Try concrete stub methods first so we match exact Android 15/16/17 signatures.
+        Method m1 = findDeclaredMethod(icsm.getClass(), "startContextualSearch", int.class);
+        if (m1 != null) {
+            m1.setAccessible(true);
+            m1.invoke(icsm, entryPoint);
+            log(module, "startContextualSearch self-test triggered (1-arg)");
+            return true;
+        }
+        for (Method m : icsm.getClass().getDeclaredMethods()) {
+            if (!"startContextualSearch".equals(m.getName())) continue;
+            Class<?>[] pts = m.getParameterTypes();
+            if (pts.length == 2 && pts[0] == int.class) {
+                m.setAccessible(true);
+                Object cfg = buildEmptyContextualSearchConfig(pts[1]);
+                m.invoke(icsm, entryPoint, cfg);
+                log(module, "startContextualSearch self-test triggered (2-arg)");
+                return true;
+            }
+        }
+        return AssistBridgeClient.triggerContextualSearch(entryPoint);
+    }
+
+    private static Method findDeclaredMethod(Class<?> clazz, String name, Class<?>... pts) {
+        Class<?> c = clazz;
+        while (c != null) {
+            try {
+                return c.getDeclaredMethod(name, pts);
+            } catch (NoSuchMethodException ignored) {
+                c = c.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static Object buildEmptyContextualSearchConfig(Class<?> cfgClass) {
+        try {
+            Class<?> builderClass = Class.forName(
+                    cfgClass.getName() + "$Builder", false, cfgClass.getClassLoader());
+            Object builder = builderClass.getDeclaredConstructor().newInstance();
+            Method build = builderClass.getMethod("build");
+            return build.invoke(builder);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     // ---- Google App process ----
 
     /**

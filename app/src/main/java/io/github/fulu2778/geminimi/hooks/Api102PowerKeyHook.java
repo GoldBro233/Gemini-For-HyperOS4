@@ -621,10 +621,12 @@ public final class Api102PowerKeyHook {
                         if (action == AssistBridgeClient.SELF_TEST_GEMINI && ctx != null) {
                             ok = sendAssist(module, ctx, "MODULE_SELF_TEST");
                         } else if (action == AssistBridgeClient.SELF_TEST_CIRCLE_TO_SEARCH) {
-                            ok = AssistBridgeClient.triggerContextualSearch(1);
+                            ok = CircleToSearchHooker.triggerFromSystemServer(module, 1);
                         }
                     } catch (Throwable t) {
-                        log(module, "self-test action=" + action + " failed: " + t);
+                        Throwable root = (t instanceof java.lang.reflect.InvocationTargetException
+                                && t.getCause() != null) ? t.getCause() : t;
+                        log(module, "self-test action=" + action + " failed: " + root, root);
                     } finally {
                         Binder.restoreCallingIdentity(token);
                     }
@@ -1343,6 +1345,17 @@ public final class Api102PowerKeyHook {
     private static void logVerbose(XposedModule module, String msg) {
         if (ModuleConfig.isVerboseLogging(module)) {
             log(module, msg);
+        }
+    }
+
+    private static void log(XposedModule module, String msg, Throwable t) {
+        try {
+            if (module != null) {
+                module.log(android.util.Log.ERROR, TAG, msg, t);
+            } else {
+                android.util.Log.e(TAG, msg, t);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
