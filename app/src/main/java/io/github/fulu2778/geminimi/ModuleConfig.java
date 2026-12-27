@@ -16,8 +16,6 @@ public final class ModuleConfig {
     public static final String KEY_ALLOW_LOCKSCREEN = "allow_lockscreen_power_key";
     public static final String KEY_POWER_LONG_PRESS_MS = "power_long_press_ms";
     public static final String KEY_POWER_MENU_DELAY_MS = "power_menu_delay_ms";
-    public static final String KEY_FLOATY_LAUNCH_MODE = "floaty_launch_mode";
-    public static final String KEY_FLOATY_DELAY_MS = "floaty_delay_ms";
     public static final String KEY_HAPTIC_ENABLED = "haptic_feedback_enabled";
 
     public static final String KEY_TAKEOVER_ALL_SHORTCUTS = "takeover_all_shortcuts";
@@ -32,15 +30,10 @@ public final class ModuleConfig {
 
     public static final String KEY_VERBOSE_LOGGING = "verbose_logging";
 
-    public static final String LAUNCH_MODE_VIS_PLUS_FLOATY = "vis_plus_floaty";
-    public static final String LAUNCH_MODE_VIS_ONLY = "vis_only";
-
     public static final boolean DEFAULT_POWER_KEY_ENABLED = true;
     public static final boolean DEFAULT_ALLOW_LOCKSCREEN = false;
     public static final int DEFAULT_POWER_LONG_PRESS_MS = 500;
     public static final int DEFAULT_POWER_MENU_DELAY_MS = 3000;
-    public static final String DEFAULT_FLOATY_LAUNCH_MODE = LAUNCH_MODE_VIS_PLUS_FLOATY;
-    public static final int DEFAULT_FLOATY_DELAY_MS = 60;
     public static final boolean DEFAULT_HAPTIC_ENABLED = true;
 
     public static final boolean DEFAULT_TAKEOVER_ALL_SHORTCUTS = true;
@@ -60,8 +53,6 @@ public final class ModuleConfig {
     public static final int MIN_POWER_MENU_DELAY_MS = 1500;
     public static final int MAX_POWER_MENU_DELAY_MS = 6000;
     public static final int MIN_MENU_GAP_MS = 500;
-    public static final int MIN_FLOATY_DELAY_MS = 0;
-    public static final int MAX_FLOATY_DELAY_MS = 250;
 
     public static final class DeviceProfile {
         public final String id;
@@ -149,19 +140,6 @@ public final class ModuleConfig {
         return value;
     }
 
-    public static int clampFloatyDelayMs(int value) {
-        if (value < MIN_FLOATY_DELAY_MS) return MIN_FLOATY_DELAY_MS;
-        if (value > MAX_FLOATY_DELAY_MS) return MAX_FLOATY_DELAY_MS;
-        return value;
-    }
-
-    public static String normalizeLaunchMode(String mode) {
-        if (LAUNCH_MODE_VIS_ONLY.equals(mode)) {
-            return LAUNCH_MODE_VIS_ONLY;
-        }
-        return LAUNCH_MODE_VIS_PLUS_FLOATY;
-    }
-
     public static DeviceProfile resolveProfile(String id) {
         if (id != null) {
             for (DeviceProfile profile : DEVICE_PROFILES) {
@@ -233,31 +211,6 @@ public final class ModuleConfig {
         }
     }
 
-    public static String getFloatyLaunchMode(XposedModule module) {
-        SharedPreferences p = prefs(module);
-        if (p == null) return DEFAULT_FLOATY_LAUNCH_MODE;
-        try {
-            return normalizeLaunchMode(
-                    p.getString(KEY_FLOATY_LAUNCH_MODE, DEFAULT_FLOATY_LAUNCH_MODE));
-        } catch (Throwable ignored) {
-            return DEFAULT_FLOATY_LAUNCH_MODE;
-        }
-    }
-
-    public static boolean shouldLaunchFloatyActivity(XposedModule module) {
-        return !LAUNCH_MODE_VIS_ONLY.equals(getFloatyLaunchMode(module));
-    }
-
-    public static int getFloatyDelayMs(XposedModule module) {
-        SharedPreferences p = prefs(module);
-        if (p == null) return DEFAULT_FLOATY_DELAY_MS;
-        try {
-            return clampFloatyDelayMs(p.getInt(KEY_FLOATY_DELAY_MS, DEFAULT_FLOATY_DELAY_MS));
-        } catch (Throwable ignored) {
-            return DEFAULT_FLOATY_DELAY_MS;
-        }
-    }
-
     public static boolean isHapticEnabled(XposedModule module) {
         return getBool(module, KEY_HAPTIC_ENABLED, DEFAULT_HAPTIC_ENABLED);
     }
@@ -311,8 +264,6 @@ public final class ModuleConfig {
                 .putBoolean(KEY_ALLOW_LOCKSCREEN, DEFAULT_ALLOW_LOCKSCREEN)
                 .putInt(KEY_POWER_LONG_PRESS_MS, DEFAULT_POWER_LONG_PRESS_MS)
                 .putInt(KEY_POWER_MENU_DELAY_MS, DEFAULT_POWER_MENU_DELAY_MS)
-                .putString(KEY_FLOATY_LAUNCH_MODE, DEFAULT_FLOATY_LAUNCH_MODE)
-                .putInt(KEY_FLOATY_DELAY_MS, DEFAULT_FLOATY_DELAY_MS)
                 .putBoolean(KEY_HAPTIC_ENABLED, DEFAULT_HAPTIC_ENABLED)
                 .putBoolean(KEY_TAKEOVER_ALL_SHORTCUTS, DEFAULT_TAKEOVER_ALL_SHORTCUTS)
                 .putBoolean(KEY_TAKEOVER_BT_VOICE, DEFAULT_TAKEOVER_BT_VOICE)

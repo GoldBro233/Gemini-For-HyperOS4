@@ -75,9 +75,6 @@ import kotlin.math.roundToInt
 class SettingsActivity : ComponentActivity() {
 
     companion object {
-        private const val STEP_LONG_PRESS_MS = 50
-        private const val STEP_POWER_MENU_MS = 250
-        private const val STEP_FLOATY_DELAY_MS = 10
         private const val HOT_RELOAD_TIMEOUT_MS = 3000L
         private const val LAUNCHER_ALIAS_CLASS =
             "io.github.fulu2778.geminimi.ui.SettingsLauncherAlias"
@@ -260,8 +257,6 @@ private data class SettingsUiState(
     val allowLockscreen: Boolean = ModuleConfig.DEFAULT_ALLOW_LOCKSCREEN,
     val longPressMs: Int = ModuleConfig.DEFAULT_POWER_LONG_PRESS_MS,
     val powerMenuDelayMs: Int = ModuleConfig.DEFAULT_POWER_MENU_DELAY_MS,
-    val launchMode: String = ModuleConfig.DEFAULT_FLOATY_LAUNCH_MODE,
-    val floatyDelayMs: Int = ModuleConfig.DEFAULT_FLOATY_DELAY_MS,
     val hapticEnabled: Boolean = ModuleConfig.DEFAULT_HAPTIC_ENABLED,
     val takeoverAllShortcuts: Boolean = ModuleConfig.DEFAULT_TAKEOVER_ALL_SHORTCUTS,
     val takeoverBtVoice: Boolean = ModuleConfig.DEFAULT_TAKEOVER_BT_VOICE,
@@ -299,18 +294,6 @@ private data class SettingsUiState(
                 ),
                 longPressMs = longPress,
                 powerMenuDelayMs = powerMenu,
-                launchMode = ModuleConfig.normalizeLaunchMode(
-                    prefs.getString(
-                        ModuleConfig.KEY_FLOATY_LAUNCH_MODE,
-                        ModuleConfig.DEFAULT_FLOATY_LAUNCH_MODE
-                    )
-                ),
-                floatyDelayMs = ModuleConfig.clampFloatyDelayMs(
-                    prefs.getInt(
-                        ModuleConfig.KEY_FLOATY_DELAY_MS,
-                        ModuleConfig.DEFAULT_FLOATY_DELAY_MS
-                    )
-                ),
                 hapticEnabled = prefs.getBoolean(
                     ModuleConfig.KEY_HAPTIC_ENABLED,
                     ModuleConfig.DEFAULT_HAPTIC_ENABLED
@@ -405,10 +388,6 @@ private fun GeminiSettingsScreen(activity: SettingsActivity, isDark: Boolean) {
         { offset -> barState.overscrollOffset = offset }
     }
 
-    val launchModeLabels = listOf(
-        stringResource(R.string.launch_mode_vis_plus_floaty),
-        stringResource(R.string.launch_mode_vis_only)
-    )
     val profileLabels = remember {
         ModuleConfig.DEVICE_PROFILES.map { it.displayName }
     }
@@ -605,39 +584,6 @@ private fun GeminiSettingsScreen(activity: SettingsActivity, isDark: Boolean) {
                             )
                             uiState = uiState.copy(powerMenuDelayMs = clampedMenu)
                             p.edit().putInt(ModuleConfig.KEY_POWER_MENU_DELAY_MS, clampedMenu).apply()
-                        }
-                    )
-                    WindowDropdownPreference(
-                        title = stringResource(R.string.pref_launch_mode),
-                        items = launchModeLabels,
-                        selectedIndex = if (uiState.launchMode == ModuleConfig.LAUNCH_MODE_VIS_ONLY) 1 else 0,
-                        enabled = connected && uiState.powerKeyEnabled,
-                        onSelectedIndexChange = { index ->
-                            val p = remotePrefs ?: return@WindowDropdownPreference
-                            val mode = if (index == 1) {
-                                ModuleConfig.LAUNCH_MODE_VIS_ONLY
-                            } else {
-                                ModuleConfig.LAUNCH_MODE_VIS_PLUS_FLOATY
-                            }
-                            uiState = uiState.copy(launchMode = mode)
-                            p.edit().putString(ModuleConfig.KEY_FLOATY_LAUNCH_MODE, mode).apply()
-                        }
-                    )
-                    MiuixSliderPreferenceItem(
-                        title = stringResource(R.string.pref_floaty_delay_ms),
-                        summary = stringResource(R.string.pref_floaty_delay_desc),
-                        valueText = stringResource(R.string.value_ms, uiState.floatyDelayMs),
-                        value = uiState.floatyDelayMs.toFloat(),
-                        valueRange = ModuleConfig.MIN_FLOATY_DELAY_MS.toFloat()..
-                            ModuleConfig.MAX_FLOATY_DELAY_MS.toFloat(),
-                        step = 10,
-                        enabled = connected && uiState.powerKeyEnabled &&
-                            uiState.launchMode != ModuleConfig.LAUNCH_MODE_VIS_ONLY,
-                        onValueChange = { snapped ->
-                            val p = remotePrefs ?: return@MiuixSliderPreferenceItem
-                            val clamped = ModuleConfig.clampFloatyDelayMs(snapped)
-                            uiState = uiState.copy(floatyDelayMs = clamped)
-                            p.edit().putInt(ModuleConfig.KEY_FLOATY_DELAY_MS, clamped).apply()
                         }
                     )
                     SwitchPreference(

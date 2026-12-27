@@ -9,15 +9,11 @@ import org.junit.Test;
 public class ModuleConfigTest {
 
     @Test
-    public void clampsLongPressAndFloatyDelayWithinBounds() {
+    public void clampsLongPressWithinBounds() {
         assertEquals(ModuleConfig.MIN_POWER_LONG_PRESS_MS, ModuleConfig.clampLongPressMs(0));
         assertEquals(ModuleConfig.MIN_POWER_LONG_PRESS_MS, ModuleConfig.clampLongPressMs(100));
         assertEquals(500, ModuleConfig.clampLongPressMs(500));
         assertEquals(ModuleConfig.MAX_POWER_LONG_PRESS_MS, ModuleConfig.clampLongPressMs(5000));
-
-        assertEquals(ModuleConfig.MIN_FLOATY_DELAY_MS, ModuleConfig.clampFloatyDelayMs(-20));
-        assertEquals(60, ModuleConfig.clampFloatyDelayMs(60));
-        assertEquals(ModuleConfig.MAX_FLOATY_DELAY_MS, ModuleConfig.clampFloatyDelayMs(1000));
     }
 
     @Test
@@ -27,18 +23,6 @@ public class ModuleConfigTest {
         assertEquals(3000, ModuleConfig.clampPowerMenuDelayMs(3000, 500));
         assertEquals(ModuleConfig.MAX_POWER_MENU_DELAY_MS,
                 ModuleConfig.clampPowerMenuDelayMs(99999, 500));
-    }
-
-    @Test
-    public void normalizesLaunchModeSafely() {
-        assertEquals(ModuleConfig.LAUNCH_MODE_VIS_ONLY,
-                ModuleConfig.normalizeLaunchMode("vis_only"));
-        assertEquals(ModuleConfig.LAUNCH_MODE_VIS_PLUS_FLOATY,
-                ModuleConfig.normalizeLaunchMode("vis_plus_floaty"));
-        assertEquals(ModuleConfig.LAUNCH_MODE_VIS_PLUS_FLOATY,
-                ModuleConfig.normalizeLaunchMode("unknown"));
-        assertEquals(ModuleConfig.LAUNCH_MODE_VIS_PLUS_FLOATY,
-                ModuleConfig.normalizeLaunchMode(null));
     }
 
     @Test
@@ -62,10 +46,6 @@ public class ModuleConfigTest {
         assertFalse(ModuleConfig.isAllowLockscreen(null));
         assertEquals(500, ModuleConfig.getPowerLongPressMs(null));
         assertEquals(3000, ModuleConfig.getPowerMenuDelayMs(null));
-        assertEquals(ModuleConfig.LAUNCH_MODE_VIS_PLUS_FLOATY,
-                ModuleConfig.getFloatyLaunchMode(null));
-        assertTrue(ModuleConfig.shouldLaunchFloatyActivity(null));
-        assertEquals(60, ModuleConfig.getFloatyDelayMs(null));
         assertTrue(ModuleConfig.isHapticEnabled(null));
 
         assertTrue(ModuleConfig.isTakeoverAllShortcuts(null));

@@ -11,7 +11,7 @@
 围绕这一目标，拆解为五项工程准则：
 
 1. **全入口对齐 Pixel 分工**
-   - **电源键长按** → 唤起 **Gemini Overlay**（支持自定义触发时长、原生电源菜单兜底、可选亮屏锁屏态、纯 VIS 与动态 `FloatyActivity` 双模式）。
+   - **电源键长按** → 唤起 **Gemini Overlay**（支持自定义触发时长、原生电源菜单兜底、可选亮屏锁屏态）。
    - **小白条长按** → 唤起 **Circle to Search（圈定即搜）**。
    - **蓝牙耳机 / 线控 / 语音唤醒 / 其他 MIUI 语音快捷方式** → 统一路由到 **Gemini Overlay**，不再意外拉出超级小爱。
 2. **安全边界清晰（零任意提权）**
@@ -77,10 +77,11 @@
   - 在 Gemini 消费长按后，主动写 `mPowerKeyHandled = true` 并调用 `mSingleKeyGestureDetector.reset()`，避免在 500ms 震动后立即松手被系统误判为短按熄屏。
 - **双触发根治**：
   - 实机发现自定义 500ms 计时器与 MIUI 原生 `PowerKeyRule` 会以 2–11ms 间隔同时撞线。在 `sendAssist()` 入口加 800ms 时间窗互斥去抖并同步置位 `sTimerFired`，确保单次长按严格只拉起一次 Overlay。
-- **摆脱 `FloatyActivity` 硬编码与快照竞态**：
-  - 通过 `PackageManager.getPackageInfo(GSB_PKG, GET_ACTIVITIES)` 动态发现 GSA 内的 `FloatyActivity` 组件并缓存，防止 Google App 重构类名后失效。
-  - 使用标准 `Intent` 常量替代魔法数 `0x14058000`，并以 `startActivityAsUser(..., UserHandle.CURRENT)` 兼容多用户/手机分身。
-  - 提供「VIS + 动态 `FloatyActivity`（延迟 0–250ms 可调）」和「纯 VIS 原生模式」两种模式，给系统留出采集实时截屏的窗口，缓解静态快照复用旧画面的问题。
+- **只走 VIS 会话，不直接启动 `FloatyActivity`**：
+  - HyperOS 的 `GreezeManagerService` 会冻结后台 Google App。此时 `showSessionForActiveService` 仍返回 `true`，但请求停在被冻结的进程里，表现为只有震动。旧方案直接启动 `FloatyActivity` 能弹出，只是因为启动 Activity 会顺带解冻，代价是 Google 自己拉起的窗口被 `CLEAR_TASK` 销毁重建。
+  - 现在唤起前调用 `GreezeManagerService.thawUidAsync(uid, 1000, "activity_start")`，与系统启动 Activity 时的调用相同。
+  - Google App 进程全部被杀后，首个会话请求约有一半会在它内部冷启动时丢失（实测 30 次丢 14 次）。若唤起时 `:search` 进程不在，1 秒后检查 Google App 是否在前台，不在则补发一次。不能更早：Google App 会拒绝间隔过短的连续唤起（两次 `onShow` 相隔 158ms 被拒，435ms 通过）。放开自启动权限不能解决这个问题。
+  - 重绑 VIS（`switchImplementationIfNeeded`）必须在主线程执行。新建实现时会创建 `Handler`，在没有 Looper 的 Binder 线程（小爱桥接、设置页自测）上会抛异常，并留下已关闭一半的 `mImpl`，此后每次重绑都失败，直到重启。
 
 ### 2. 小爱全入口精准分流与体面退场（`HookPolicy` + `CircleToSearchHooker`）
 - **基于真实 Intent 特征分流**：
@@ -90,7 +91,7 @@
 - **双层防设置回写与开机预热**：
   - 保护 `assistant`、`voice_interaction_service`、`voice_recognition_service`、`power_button_long_press` 以及 `Settings.System.long_press_power_launch_xiaoai`。
   - 同时在 `SettingsProvider`（当 `com.android.providers.settings` 载入 `system_server` 子 ClassLoader 时挂钩）与 `Settings$Secure.putStringForUser` 双层拦截；**严禁将 `chain.proceed()` 包在会重试的 `try/catch` 内**，避免吞掉或重复执行系统合法的 `SecurityException`。
-  - 开机 15 秒后在后台线程做一次轻量 VIS 预热与 `FloatyActivity` 组件解析，降低重启后首次唤起延迟。
+  - 开机 15 秒后在后台线程做一次轻量 VIS 预热，降低重启后首次唤起延迟。
 
 ### 3. Google App 进程内 Pixel 完整伪装（适配 Android 17）
 - **三层隔离伪装（仅作用于 `com.google.android.googlequicksearchbox`）**：

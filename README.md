@@ -16,7 +16,7 @@
 - 接管 MIUI 的电源键长按与系统语音快捷入口（`ShortCutActionsUtils#launchVoiceAssistant`、
   `PowerKeyRule#onMiuiLongPress`、PhoneWindowManager 助手入口），支持选择仅接管电源键或全入口接管
 - 独立后台线程计时触发（默认 500ms，支持在设置页调整），息屏与音量组合键自动跳过，可选亮屏锁屏态触发；长按超过 3 秒（可调）仍弹原生电源菜单作兜底
-- 支持「VIS + 动态发现 `FloatyActivity`（延迟可调）」与「纯 VIS 原生模式（贴近 Pixel）」双模式切换
+- 通过系统 VoiceInteraction 会话唤起；唤起前解冻被 HyperOS 冻结的 Google App，冷启动没有弹出时自动补发一次
 - 在小爱进程拦截蓝牙耳机（`ACTION_BLUETOOTH_START_VOICEASSIST`）、线控 `ACTION_VOICE_COMMAND` 与语音唤醒，桥接到系统 Gemini Overlay
 - 开机写入、预热并双层守护（`SettingsProvider` + `Settings.Secure`）Google 助手设置，阻止小爱写回 `voice_interaction_service` / `assistant` / `long_press_power_launch_xiaoai`
 - 在超级小爱进程内强制 `power_wakeup=false`，防止它重新占用「电源键唤醒」
@@ -75,7 +75,7 @@ CS device spoof applied profile=...         （Google App 进程）
 关键触发日志：
 
 ```text
-Gemini overlay launched                       （电源键 → Gemini Overlay）
+Gemini session requested                      （电源键 → Gemini Overlay）
 white-bar ACTION_ASSIST -> Circle to Search  （小白条 → CS）
 startContextualSearch bridged                （system_server 放行）
 ```

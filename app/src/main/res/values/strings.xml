@@ -25,14 +25,9 @@
     <string name="section_power_key">Power Key &amp; Gemini Overlay</string>
     <string name="pref_power_key_enabled">Replace power-key long press with Gemini</string>
     <string name="pref_allow_lockscreen">Allow wake-screen lockscreen trigger</string>
-    <string name="pref_allow_lockscreen_desc">Uses pure VoiceInteraction session while locked without forcing FloatyActivity.</string>
+    <string name="pref_allow_lockscreen_desc">Also responds to a long press while the lock screen is showing.</string>
     <string name="pref_long_press_ms">Long-press trigger delay</string>
     <string name="pref_power_menu_delay_ms">Native power menu fallback delay</string>
-    <string name="pref_launch_mode">Overlay launch mode</string>
-    <string name="launch_mode_vis_plus_floaty">VIS + Dynamic FloatyActivity (Recommended)</string>
-    <string name="launch_mode_vis_only">Pure VIS native mode (Pixel-like)</string>
-    <string name="pref_floaty_delay_ms">FloatyActivity foreground delay</string>
-    <string name="pref_floaty_delay_desc">Gives VoiceInteraction time to snapshot the screen before FloatyActivity appears.</string>
     <string name="pref_haptic_enabled">Haptic feedback on launch</string>
 
     <string name="section_takeover">Complete XiaoAi Replacement</string>

@@ -1,12 +1,9 @@
 package io.github.fulu2778.geminimi.hooks;
 
 import android.annotation.SuppressLint;
+import android.app.ActivityManager;
 import android.app.KeyguardManager;
-import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
-import android.content.pm.ActivityInfo;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Build;
@@ -18,7 +15,6 @@ import android.os.Parcel;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
-import android.os.UserHandle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -30,6 +26,7 @@ import io.github.fulu2778.geminimi.Constants;
 import io.github.fulu2778.geminimi.ModuleConfig;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -49,24 +46,22 @@ public final class Api102PowerKeyHook {
     private static final String PWM = "com.android.server.policy.PhoneWindowManager";
     private static final String MIUI_SHORTCUT_ACTIONS =
             "com.miui.server.input.util.ShortCutActionsUtils";
-    private static final String DEFAULT_FLOATY_CLASS =
-            "com.google.android.apps.search.assistant.surfaces.voice.robin.ui.floaty.activity.FloatyActivity";
     private static final String MIUI_POWER_KEY_RULE =
             "com.android.server.input.shortcut.singlekeyrule.PowerKeyRule";
     private static final String SETTINGS_PROVIDER =
             "com.android.providers.settings.SettingsProvider";
+    private static final String MIUI_GREEZE_SERVICE =
+            "com.miui.server.greeze.GreezeManagerService";
 
-    private static final int FLOATY_ACTIVITY_FLAGS =
-            Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_NO_USER_ACTION
-                    | Intent.FLAG_ACTIVITY_NO_ANIMATION
-                    | Intent.FLAG_ACTIVITY_CLEAR_TASK;
+    private static final String GOOGLE_SEARCH_PROCESS = Constants.GSB_PKG + ":search";
 
     private static final long SEND_ASSIST_DEBOUNCE_MS = 800L;
     private static final long VIS_RESET_TIMEOUT_MS = 800L;
     private static final long VIS_RESET_POLL_MS = 25L;
     private static final long BOOT_VIS_WARMUP_DELAY_MS = 15000L;
+    // A cold Google App shows Gemini about 400 ms after the session request. It also rejects a
+    // second request that arrives too soon (seen at 158 ms, not at 435 ms), so leave a margin.
+    private static final long COLD_START_CHECK_DELAY_MS = 1000L;
 
     private static final List<HookHandle> sSystemHandles = new ArrayList<>();
     private static final List<HookHandle> sSettingsProviderHandles = new ArrayList<>();
@@ -74,7 +69,6 @@ public final class Api102PowerKeyHook {
     private static final Object POWER_LOCK = new Object();
 
     private static volatile ClassLoader sSystemServerClassLoader;
-    private static volatile ComponentName sCachedFloatyComponent;
     private static HandlerThread sPowerWorkerThread;
     private static Handler sPowerWorkerHandler;
     private static Handler sMainHandler;
@@ -93,7 +87,6 @@ public final class Api102PowerKeyHook {
 
     public static synchronized void cleanupBeforeHotReload() {
         cancelPowerTimersLocked();
-        sCachedFloatyComponent = null;
         synchronized (POWER_LOCK) {
             sPowerKeyDown = false;
             sTimerFired = false;
@@ -114,7 +107,6 @@ public final class Api102PowerKeyHook {
     public static synchronized void install(XposedModule module, ClassLoader cl) {
         unhookAll(sSystemHandles);
         cancelPowerTimersLocked();
-        sCachedFloatyComponent = null;
         if (cl != null) {
             sSystemServerClassLoader = cl;
         }
@@ -512,7 +504,9 @@ public final class Api102PowerKeyHook {
      * Hooks VoiceInteractionManagerServiceStub.showSessionForActiveService:
      * 1. Resets stale VIS sessions cleanly without blocking system_server main thread.
      * 2. Bridges authorized cross-process callers (XiaoAi Bluetooth/voice redirect + module self-test)
-     *    by clearing calling identity and launching FloatyActivity when configured.
+     *    by clearing calling identity.
+     * 3. Thaws the Google App first: HyperOS freezes it in the background, and a frozen process
+     *    never handles the oneway show() call although showSessionForActiveService returns true.
      */
     private static void hookVoiceInteractionSessionReset(XposedModule module) {
         try {
@@ -529,17 +523,27 @@ public final class Api102PowerKeyHook {
                         int callingUid = Binder.getCallingUid();
                         boolean bridgeExternal = false;
                         try {
-                            if (serviceStub != null) {
-                                clearStaleVoiceInteractionSession(module, serviceStub);
-                            }
-                            if (callingUid != Process.SYSTEM_UID && callingUid != 0) {
-                                Context ctx = getSystemContext();
+                            Context ctx = getSystemContext();
+                            boolean systemCaller = callingUid == Process.SYSTEM_UID || callingUid == 0;
+                            if (!systemCaller) {
                                 String[] pkgs = resolvePackagesForUid(ctx, callingUid);
-                                if (HookPolicy.isAllowedAssistBridgeCaller(callingUid, pkgs)) {
-                                    bridgeExternal = true;
-                                    if (ctx != null) {
+                                bridgeExternal = HookPolicy.isAllowedAssistBridgeCaller(callingUid, pkgs);
+                            }
+                            if (systemCaller || bridgeExternal) {
+                                // Rebinding the service and writing settings need system identity.
+                                long token = Binder.clearCallingIdentity();
+                                try {
+                                    if (bridgeExternal && ctx != null) {
                                         ensureGoogleVis(module, ctx);
                                     }
+                                    if (serviceStub != null) {
+                                        clearStaleVoiceInteractionSession(module, serviceStub);
+                                    }
+                                    if (ctx != null) {
+                                        thawGoogleApp(module, ctx);
+                                    }
+                                } finally {
+                                    Binder.restoreCallingIdentity(token);
                                 }
                             }
                         } catch (Throwable t) {
@@ -554,20 +558,18 @@ public final class Api102PowerKeyHook {
                         long token = Binder.clearCallingIdentity();
                         Object result;
                         try {
-                            result = chain.proceed();
-                        } finally {
-                            Binder.restoreCallingIdentity(token);
-                        }
-                        boolean ok = !(result instanceof Boolean) || (Boolean) result;
-                        if (ok) {
                             Context ctx = getSystemContext();
-                            if (ctx != null) {
-                                if (ModuleConfig.shouldLaunchFloatyActivity(module)
-                                        && !isKeyguardLocked(ctx)) {
-                                    scheduleFloatyActivityLaunch(module, ctx);
+                            boolean coldStart = isGoogleSearchProcessDead(ctx);
+                            result = chain.proceed();
+                            boolean ok = !(result instanceof Boolean) || (Boolean) result;
+                            if (ok && ctx != null) {
+                                if (coldStart) {
+                                    scheduleColdStartCheck(module, ctx);
                                 }
                                 vibrate(module, ctx);
                             }
+                        } finally {
+                            Binder.restoreCallingIdentity(token);
                         }
                         return result;
                     }
@@ -624,7 +626,7 @@ public final class Api102PowerKeyHook {
                             ok = CircleToSearchHooker.triggerFromSystemServer(module, 1);
                         }
                     } catch (Throwable t) {
-                        Throwable root = (t instanceof java.lang.reflect.InvocationTargetException
+                        Throwable root = (t instanceof InvocationTargetException
                                 && t.getCause() != null) ? t.getCause() : t;
                         log(module, "self-test action=" + action + " failed: " + root, root);
                     } finally {
@@ -640,6 +642,22 @@ public final class Api102PowerKeyHook {
             sSystemHandles.add(h);
         } catch (Throwable t) {
             log(module, "hookSelfTestBinderBridge failed: " + t);
+        }
+    }
+
+    /**
+     * Same call HyperOS makes when it starts an activity: delays the next freeze, thaws the uid
+     * and releases its proxied binders. Runs on the greezer handler, so it does not block.
+     */
+    private static void thawGoogleApp(XposedModule module, Context ctx) {
+        try {
+            int uid = ctx.getPackageManager().getPackageUid(Constants.GSB_PKG, 0);
+            Class<?> greeze = Class.forName(MIUI_GREEZE_SERVICE, false, sSystemServerClassLoader);
+            Object service = greeze.getMethod("getService").invoke(null);
+            greeze.getMethod("thawUidAsync", int.class, int.class, String.class)
+                    .invoke(service, uid, Process.SYSTEM_UID, "activity_start");
+        } catch (Throwable t) {
+            log(module, "thaw Google App failed: " + t);
         }
     }
 
@@ -697,12 +715,15 @@ public final class Api102PowerKeyHook {
             if (switchImpl == null) return;
             switchImpl.setAccessible(true);
 
-            switchImpl.invoke(serviceStub, true);
-
             if (Looper.myLooper() == Looper.getMainLooper()) {
+                rebindVoiceInteraction(module, serviceStub, switchImpl);
                 log(module, "voice interaction session reset scheduled asynchronously");
                 return;
             }
+            // The new implementation creates a Handler, which throws on a binder thread.
+            Method rebind = switchImpl;
+            new Handler(Looper.getMainLooper()).post(
+                    () -> rebindVoiceInteraction(module, serviceStub, rebind));
 
             long deadline = SystemClock.uptimeMillis() + VIS_RESET_TIMEOUT_MS;
             while (SystemClock.uptimeMillis() < deadline) {
@@ -722,19 +743,28 @@ public final class Api102PowerKeyHook {
         }
     }
 
+    private static void rebindVoiceInteraction(XposedModule module, Object serviceStub, Method switchImpl) {
+        try {
+            try {
+                switchImpl.invoke(serviceStub, true);
+            } catch (InvocationTargetException e) {
+                // An interrupted rebind leaves mImpl already shut down. Every later rebind then fails
+                // shutting it down again, until a reboot. Drop it so a new one is created.
+                log(module, "voice interaction rebind failed, recreating: " + e.getCause());
+                setField(serviceStub, "mImpl", null);
+                switchImpl.invoke(serviceStub, true);
+            }
+        } catch (Throwable t) {
+            log(module, "voice interaction rebind error: " + t);
+        }
+    }
+
     private static boolean isVoiceInteractionReady(Object serviceStub) {
         synchronized (serviceStub) {
             Object impl = getField(serviceStub, "mImpl");
-            if (impl == null) return true;
+            if (impl == null || getField(impl, "mService") == null) return false;
             Object active = getField(impl, "mActiveSession");
-            Object service = getField(impl, "mService");
-            if (active != null) {
-                Object sessionService = getField(active, "mService");
-                if (sessionService != null) {
-                    return true;
-                }
-            }
-            return active == null && service != null;
+            return active == null || getField(active, "mService") != null;
         }
     }
 
@@ -795,7 +825,6 @@ public final class Api102PowerKeyHook {
                     Context ctx = getSystemContext();
                     if (ctx != null) {
                         ensureGoogleVis(module, ctx);
-                        resolveFloatyComponent(ctx);
                     }
                     Object binder = AssistBridgeClient.serviceManagerGet("voiceinteraction");
                     if (binder != null) {
@@ -1121,6 +1150,7 @@ public final class Api102PowerKeyHook {
 
         boolean locked = isKeyguardLocked(ctx);
         boolean includeScreenshot = !locked;
+        boolean coldStart = isGoogleSearchProcessDead(ctx);
         boolean launched = false;
         try {
             launched = AssistBridgeClient.showVoiceInteractionSession(source, includeScreenshot);
@@ -1129,11 +1159,11 @@ public final class Api102PowerKeyHook {
         }
 
         if (launched) {
-            if (!locked && ModuleConfig.shouldLaunchFloatyActivity(module)) {
-                scheduleFloatyActivityLaunch(module, ctx);
+            if (coldStart) {
+                scheduleColdStartCheck(module, ctx);
             }
-            log(module, "Gemini overlay launched (source=" + source
-                    + ", mode=" + ModuleConfig.getFloatyLaunchMode(module)
+            log(module, "Gemini session requested (source=" + source
+                    + (coldStart ? ", cold start" : "")
                     + (locked ? ", keyguard" : "") + ")");
             vibrate(module, ctx);
             return true;
@@ -1147,12 +1177,26 @@ public final class Api102PowerKeyHook {
         return false;
     }
 
-    private static void scheduleFloatyActivityLaunch(final XposedModule module, final Context ctx) {
-        int delayMs = ModuleConfig.getFloatyDelayMs(module);
-        if (delayMs <= 0) {
-            startFloatyActivity(module, ctx);
-            return;
+    private static boolean isGoogleSearchProcessDead(Context ctx) {
+        try {
+            List<ActivityManager.RunningAppProcessInfo> processes =
+                    ctx.getSystemService(ActivityManager.class).getRunningAppProcesses();
+            for (ActivityManager.RunningAppProcessInfo process : processes) {
+                if (GOOGLE_SEARCH_PROCESS.equals(process.processName)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
+    }
+
+    /**
+     * When its processes are dead, the Google App sometimes drops the first session request while
+     * starting up. Requests the session once more if Gemini has not reached the foreground by then.
+     */
+    private static void scheduleColdStartCheck(final XposedModule module, final Context ctx) {
         Handler worker;
         synchronized (POWER_LOCK) {
             worker = ensurePowerWorkerHandlerLocked();
@@ -1160,9 +1204,26 @@ public final class Api102PowerKeyHook {
         worker.postDelayed(new Runnable() {
             @Override
             public void run() {
-                startFloatyActivity(module, ctx);
+                try {
+                    if (isGoogleAppOnTop(ctx)) {
+                        return;
+                    }
+                    boolean launched = AssistBridgeClient.showVoiceInteractionSession(
+                            "COLD_START_RETRY", !isKeyguardLocked(ctx));
+                    log(module, "Gemini missing after cold start; session requested again: " + launched);
+                } catch (Throwable t) {
+                    log(module, "cold start check failed: " + t);
+                }
             }
-        }, delayMs);
+        }, COLD_START_CHECK_DELAY_MS);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean isGoogleAppOnTop(Context ctx) {
+        List<ActivityManager.RunningTaskInfo> tasks =
+                ctx.getSystemService(ActivityManager.class).getRunningTasks(1);
+        return !tasks.isEmpty() && tasks.get(0).topActivity != null
+                && Constants.GSB_PKG.equals(tasks.get(0).topActivity.getPackageName());
     }
 
     // Executes inside system_server using system_server's own Context (which holds VIBRATE).
@@ -1193,88 +1254,6 @@ public final class Api102PowerKeyHook {
                 vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK));
             }
         } catch (Throwable ignored) {
-        }
-    }
-
-    /**
-     * Dynamically resolves Google App's FloatyActivity component so GSA internal refactors
-     * do not break overlay launching.
-     */
-    @SuppressWarnings("deprecation")
-    private static ComponentName resolveFloatyComponent(Context ctx) {
-        ComponentName cached = sCachedFloatyComponent;
-        if (cached != null) return cached;
-
-        ComponentName fallback = new ComponentName(Constants.GSB_PKG, DEFAULT_FLOATY_CLASS);
-        if (ctx == null) return fallback;
-        try {
-            PackageManager pm = ctx.getPackageManager();
-            if (pm == null) return fallback;
-            PackageInfo pi = pm.getPackageInfo(
-                    Constants.GSB_PKG,
-                    PackageManager.GET_ACTIVITIES | PackageManager.MATCH_DISABLED_COMPONENTS);
-            if (pi != null && pi.activities != null) {
-                ComponentName robinMatch = null;
-                ComponentName anyFloatyMatch = null;
-                for (ActivityInfo ai : pi.activities) {
-                    if (ai == null || ai.name == null) continue;
-                    if (DEFAULT_FLOATY_CLASS.equals(ai.name)) {
-                        sCachedFloatyComponent = fallback;
-                        return fallback;
-                    }
-                    if (ai.name.endsWith(".FloatyActivity") || ai.name.endsWith("FloatyActivity")) {
-                        if (ai.name.contains(".robin.")) {
-                            robinMatch = new ComponentName(Constants.GSB_PKG, ai.name);
-                        } else if (anyFloatyMatch == null) {
-                            anyFloatyMatch = new ComponentName(Constants.GSB_PKG, ai.name);
-                        }
-                    }
-                }
-                if (robinMatch != null) {
-                    sCachedFloatyComponent = robinMatch;
-                    return robinMatch;
-                }
-                if (anyFloatyMatch != null) {
-                    sCachedFloatyComponent = anyFloatyMatch;
-                    return anyFloatyMatch;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        sCachedFloatyComponent = fallback;
-        return fallback;
-    }
-
-    private static boolean startFloatyActivity(XposedModule module, Context ctx) {
-        long token = Binder.clearCallingIdentity();
-        try {
-            Intent intent = new Intent();
-            intent.setComponent(resolveFloatyComponent(ctx));
-            intent.addFlags(FLOATY_ACTIVITY_FLAGS);
-            if (startActivityForCurrentUser(ctx, intent)) {
-                return true;
-            }
-            ctx.startActivity(intent);
-            return true;
-        } catch (Throwable t) {
-            log(module, "startFloatyActivity failed: " + t);
-            return false;
-        } finally {
-            Binder.restoreCallingIdentity(token);
-        }
-    }
-
-    private static boolean startActivityForCurrentUser(Context ctx, Intent intent) {
-        try {
-            Field currentField = UserHandle.class.getDeclaredField("CURRENT");
-            currentField.setAccessible(true);
-            UserHandle currentUser = (UserHandle) currentField.get(null);
-            Method startAsUser = ctx.getClass().getMethod(
-                    "startActivityAsUser", Intent.class, UserHandle.class);
-            startAsUser.invoke(ctx, intent, currentUser);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
         }
     }
 
