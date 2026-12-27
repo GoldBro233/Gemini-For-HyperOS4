@@ -13,24 +13,29 @@
 
 **电源键 → Gemini Overlay**
 
-- 接管 MIUI 的电源键长按路径（`ShortCutActionsUtils#launchVoiceAssistant`
+- 接管 MIUI 的电源键长按路径（`ShortCutActionsUtils#launchVoiceAssistant` 仅过滤
   `long_press_power_key`、`PowerKeyRule#onMiuiLongPress`、PhoneWindowManager 助手入口）
-- 自定义 500ms 长按计时触发（不等系统慢判定），长按超过 3 秒仍弹原生电源菜单作兜底
-- 唤起成功有震动反馈
+- 独立后台线程计时触发（默认 500ms，支持在设置页调整），息屏与音量组合键自动跳过，长按超过 3 秒（可调）仍弹原生电源菜单作兜底
+- 唤起成功支持可开关的震动反馈
 - 开机时写入并守护 Google 助手设置：`assistant` / `voice_interaction_service` /
   `voice_recognition_service` 指向 Google，开启屏幕内容/截图辅助，
   `power_button_long_press=5`
-- 拦截 MIUI 开机把 `voice_interaction_service` / `assistant` 写回小爱的重写
+- 在 `SettingsProvider` 服务端与 `Settings.Secure` 双层拦截将助手设置写回小爱的重写
 - 在超级小爱进程内强制 `power_wakeup=false`，防止它重新占用「电源键唤醒」
 
 **小白条 → Circle to Search**
 
 - 桌面默认把「长按小白条」路由成 `ACTION_ASSIST` → 小爱 VoiceService；
   模块在小爱进程拦截该入口，改为调用系统 `ContextualSearchManagerService`
-  `startContextualSearch`（CS-only）
-- system_server 侧放行该调用（清调用身份 + provider 指向 Google）
-- 在 Google App 进程内把设备伪装成 Pixel 9 Pro，使 Google 渲染圈定即搜 UI
+  `startContextualSearch`（CS-only），触发失败时自动回退原逻辑
+- system_server 侧仅对白名单调用方（system / 小爱 / 桌面 / SystemUI / Google App）放行该调用（清调用身份 + provider 指向 Google）
+- 在 Google App 进程内同步伪装 `Build` 字段与 `SystemProperties`（支持在设置页切换机型配置），使 Google 渲染圈定即搜 UI
 - 自带去抖：桌面一次手势会连发两次服务启动，只放行第一次，避免 CS 双开
+
+**配置界面**
+
+- 内置原生设置页（可从应用图标或 LSPosed 模块设置打开），基于 libxposed API 102
+  `RemotePreferences` 实时同步开关、长按延时、电源菜单延时、震动反馈、伪装机型与调试日志
 
 ## 适用范围
 
@@ -66,8 +71,8 @@ adb logcat -s "[GeminiMi]"
 API102 system_server starting
 API102 PowerKeyOverlay installed handles=N
 CS system-server installed handles=N
-hooked VoiceService.onStartCommand      （小爱进程）
-CS device spoof applied                 （Google App 进程）
+VoiceService.onStartCommand hooked          （小爱进程）
+CS device spoof applied profile=...         （Google App 进程）
 ```
 
 关键触发日志：
@@ -83,7 +88,7 @@ startContextualSearch bridged                （system_server 放行）
 - 长按电源键无反应 / 直接关机菜单：确认 `system` 作用域已勾，日志出现
   `PowerKeyOverlay installed`。
 - 小白条弹小爱而不是圈搜：确认小爱进程日志出现
-  `hooked VoiceService.onStartCommand`，且 `white-bar ACTION_ASSIST -> Circle to Search`
+  `VoiceService.onStartCommand hooked`，且 `white-bar ACTION_ASSIST -> Circle to Search`
   有触发；system_server 出现 `startContextualSearch bridged`。
 - 圈搜无 UI：确认 Google App 进程出现 `CS device spoof applied`。Google App 更新后
   可能收紧设备检测，若失效请在 Issue 附上日志。

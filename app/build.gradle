@@ -49,10 +49,9 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    packagingOptions {
+    packaging {
         resources {
             merges += 'META-INF/xposed/*'
-            excludes += '**'
         }
     }
 }
@@ -63,5 +62,6 @@ dependencies {
     implementation files('libs/libxposed/interface.jar')
     implementation files('libs/libxposed/service.jar')
 
+    testImplementation files('libs/libxposed/api.jar')
     testImplementation 'junit:junit:4.13.2'
 }
