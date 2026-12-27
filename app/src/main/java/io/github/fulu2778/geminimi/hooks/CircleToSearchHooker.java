@@ -1,14 +1,15 @@
 package io.github.fulu2778.geminimi.hooks;
 
+import android.annotation.SuppressLint;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Binder;
-import android.os.IBinder;
 import android.os.SystemClock;
 import android.util.Log;
 
+import io.github.fulu2778.geminimi.AssistBridgeClient;
 import io.github.fulu2778.geminimi.Constants;
 import io.github.fulu2778.geminimi.ModuleConfig;
 
@@ -25,13 +26,8 @@ import io.github.libxposed.api.XposedInterface.Hooker;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * Android 15+ Circle to Search (Contextual Search) bridge for HyperOS 4.
- *
- * - XiaoAi process: intercepts white-bar ACTION_ASSIST on VoiceService.onStartCommand and
- *   redirects to IContextualSearchManager.startContextualSearch(1).
- * - system_server: enables CS service via deviceHasConfigString, authorizes allowlisted callers
- *   on ContextualSearchManagerStub.startContextualSearch*, and resolves provider to Google.
- * - Google App process: spoofs Build fields and ro.product/ro.build SystemProperties.
+ * Android 15+ Circle to Search (Contextual Search), XiaoAi full voice redirect,
+ * and Google App Pixel Experience spoofing for HyperOS 4.
  */
 public final class CircleToSearchHooker {
 
@@ -135,7 +131,7 @@ public final class CircleToSearchHooker {
 
     /**
      * Bridges startContextualSearch* ONLY for allowlisted callers (system / XiaoAi / MIUI Home /
-     * SystemUI / Google App). Unauthorized third-party callers fall through to native permission checks.
+     * SystemUI / Google App / module self-test). Unauthorized callers hit native permission checks.
      */
     private static void hookNativeLauncherTrigger(XposedModule module) {
         try {
@@ -222,36 +218,52 @@ public final class CircleToSearchHooker {
 
     // ---- Google App process ----
 
-    /** Spoofs Build fields and ro.product/ro.build SystemProperties so Google enables CS UI. */
+    /**
+     * Spoofs Build fields, SystemProperties, and Pixel Experience system features
+     * exclusively inside the Google App process.
+     */
     public static synchronized void installGoogleDeviceSpoof(XposedModule module, ClassLoader cl) {
         unhookAll(sGoogleHandles);
         if (cl == null) return;
-        if (!ModuleConfig.isCircleToSearchEnabled(module) || !ModuleConfig.isSpoofEnabled(module)) {
-            log(module, "CS device spoof disabled by config");
+
+        boolean spoofDevice = ModuleConfig.isSpoofEnabled(module);
+        boolean spoofFeatures = ModuleConfig.isPixelFeaturesEnabled(module);
+        if (!spoofDevice && !spoofFeatures) {
+            log(module, "Google App spoof & Pixel features both disabled by config");
             return;
         }
-        try {
-            final ModuleConfig.DeviceProfile profile = ModuleConfig.getSpoofProfile(module);
-            Class<?> build = Class.forName("android.os.Build", false, cl);
-            int applied = 0;
-            if (setStaticField(build, "MANUFACTURER", profile.manufacturer)) applied++;
-            if (setStaticField(build, "BRAND", profile.brand)) applied++;
-            if (setStaticField(build, "MODEL", profile.model)) applied++;
-            if (setStaticField(build, "DEVICE", profile.device)) applied++;
-            if (setStaticField(build, "PRODUCT", profile.product)) applied++;
-            if (setStaticField(build, "HARDWARE", profile.hardware)) applied++;
-            if (setStaticField(build, "FINGERPRINT", profile.fingerprint)) applied++;
 
-            int sysPropHooks = hookSystemProperties(module, cl, profile);
-            if (applied > 0 || sysPropHooks > 0) {
-                log(module, "CS device spoof applied profile=" + profile.id
-                        + " buildFields=" + applied + "/7 sysPropHooks=" + sysPropHooks);
-            } else {
-                log(module, "CS device spoof FAILED: no Build fields or SystemProperties hooked");
+        int appliedBuild = 0;
+        int sysPropHooks = 0;
+        int featureHooks = 0;
+        String profileId = "disabled";
+
+        if (spoofDevice) {
+            try {
+                final ModuleConfig.DeviceProfile profile = ModuleConfig.getSpoofProfile(module);
+                profileId = profile.id;
+                Class<?> build = Class.forName("android.os.Build", false, cl);
+                if (setStaticField(module, build, "MANUFACTURER", profile.manufacturer)) appliedBuild++;
+                if (setStaticField(module, build, "BRAND", profile.brand)) appliedBuild++;
+                if (setStaticField(module, build, "MODEL", profile.model)) appliedBuild++;
+                if (setStaticField(module, build, "DEVICE", profile.device)) appliedBuild++;
+                if (setStaticField(module, build, "PRODUCT", profile.product)) appliedBuild++;
+                if (setStaticField(module, build, "HARDWARE", profile.hardware)) appliedBuild++;
+                if (setStaticField(module, build, "FINGERPRINT", profile.fingerprint)) appliedBuild++;
+                sysPropHooks = hookSystemProperties(module, cl, profile);
+            } catch (Throwable t) {
+                log(module, "CS device spoof failed: " + t);
             }
-        } catch (Throwable t) {
-            log(module, "CS device spoof failed: " + t);
         }
+
+        if (spoofFeatures) {
+            featureHooks = hookPixelSystemFeatures(module, cl);
+        }
+
+        log(module, "Google spoof applied profile=" + profileId
+                + " buildFields=" + appliedBuild + "/7"
+                + " sysPropHooks=" + sysPropHooks
+                + " pixelFeatureHooks=" + featureHooks);
     }
 
     private static int hookSystemProperties(
@@ -291,9 +303,51 @@ public final class CircleToSearchHooker {
         return hooked;
     }
 
+    /**
+     * Injects Pixel Experience & Next-Generation Assistant system features inside Google App
+     * so Pixel-exclusive Gemini UI & capabilities unlock without affecting other apps.
+     */
+    private static int hookPixelSystemFeatures(final XposedModule module, ClassLoader cl) {
+        int hooked = 0;
+        try {
+            Class<?> apm = Class.forName("android.app.ApplicationPackageManager", false, cl);
+            for (Method m : apm.getDeclaredMethods()) {
+                if (!"hasSystemFeature".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                boolean isOneArg = pts.length == 1 && pts[0] == String.class;
+                boolean isTwoArg = pts.length == 2 && pts[0] == String.class && pts[1] == int.class;
+                if (!isOneArg && !isTwoArg) continue;
+                m.setAccessible(true);
+                HookHandle h = module.hook(m).intercept(new Hooker() {
+                    @Override
+                    public Object intercept(Chain chain) throws Throwable {
+                        try {
+                            Object arg0 = chain.getArg(0);
+                            if (arg0 instanceof String
+                                    && HookPolicy.isSpoofedPixelFeature((String) arg0)) {
+                                return Boolean.TRUE;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return chain.proceed();
+                    }
+                });
+                sGoogleHandles.add(h);
+                hooked++;
+            }
+        } catch (Throwable t) {
+            log(module, "Pixel system features hook failed: " + t);
+        }
+        return hooked;
+    }
+
     // ---- XiaoAi process ----
 
-    /** Redirects white-bar ACTION_ASSIST routed to VoiceService into Circle to Search. */
+    /**
+     * Intercepts XiaoAi VoiceService.onStartCommand:
+     * - White-bar ACTION_ASSIST -> Circle to Search
+     * - Bluetooth headset / wired VOICE_COMMAND / voice trigger -> Gemini Overlay
+     */
     public static synchronized void installXiaoAiVoiceRedirect(XposedModule module, ClassLoader cl) {
         unhookAll(sXiaoAiHandles);
         if (cl == null) return;
@@ -306,23 +360,47 @@ public final class CircleToSearchHooker {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
-                        if (!ModuleConfig.isCircleToSearchEnabled(module)) {
+                        boolean csEnabled = ModuleConfig.isCircleToSearchEnabled(module);
+                        boolean takeoverBtVoice = ModuleConfig.isTakeoverBluetoothAndVoice(module);
+                        if (!csEnabled && !takeoverBtVoice) {
                             return chain.proceed();
                         }
                         try {
                             Object arg0 = chain.getArg(0);
-                            if (arg0 instanceof Intent
-                                    && Intent.ACTION_ASSIST.equals(((Intent) arg0).getAction())) {
-                                long now = SystemClock.elapsedRealtime();
-                                if (now - sLastRedirectMs < REDIRECT_DEBOUNCE_MS) {
-                                    return Service.START_NOT_STICKY;
+                            if (arg0 instanceof Intent) {
+                                Intent intent = (Intent) arg0;
+                                String action = intent.getAction();
+                                String startFrom = intent.getStringExtra(Constants.EXTRA_XIAOAI_START_FROM);
+                                if (ModuleConfig.isVerboseLogging(module)) {
+                                    log(module, "VoiceService intent action=" + action
+                                            + " startFrom=" + startFrom);
                                 }
-                                log(module, "white-bar ACTION_ASSIST -> Circle to Search");
-                                if (triggerContextualSearch(module, 1)) {
-                                    sLastRedirectMs = now;
-                                    return Service.START_NOT_STICKY;
+                                HookPolicy.VoiceIntentRoute route = HookPolicy.classifyXiaoAiVoiceIntent(
+                                        action, startFrom, csEnabled, takeoverBtVoice);
+                                if (route == HookPolicy.VoiceIntentRoute.CIRCLE_TO_SEARCH) {
+                                    long now = SystemClock.elapsedRealtime();
+                                    if (now - sLastRedirectMs < REDIRECT_DEBOUNCE_MS) {
+                                        return Service.START_NOT_STICKY;
+                                    }
+                                    log(module, "white-bar ACTION_ASSIST -> Circle to Search");
+                                    if (AssistBridgeClient.triggerContextualSearch(1)) {
+                                        sLastRedirectMs = now;
+                                        return Service.START_NOT_STICKY;
+                                    }
+                                    log(module, "CS trigger failed; falling back to original VoiceService");
+                                } else if (route == HookPolicy.VoiceIntentRoute.GEMINI_OVERLAY) {
+                                    long now = SystemClock.elapsedRealtime();
+                                    if (now - sLastRedirectMs < REDIRECT_DEBOUNCE_MS) {
+                                        return Service.START_NOT_STICKY;
+                                    }
+                                    log(module, "XiaoAi intent (" + action + ") -> Gemini Overlay");
+                                    if (AssistBridgeClient.showVoiceInteractionSession(
+                                            "XIAOAI_" + action, true)) {
+                                        sLastRedirectMs = now;
+                                        return Service.START_NOT_STICKY;
+                                    }
+                                    log(module, "Gemini bridge failed; falling back to original VoiceService");
                                 }
-                                log(module, "CS trigger failed; falling back to original VoiceService");
                             }
                         } catch (Throwable t) {
                             log(module, "voice redirect err: " + t);
@@ -340,41 +418,6 @@ public final class CircleToSearchHooker {
         }
     }
 
-    // ---- CS invocation ----
-
-    private static boolean triggerContextualSearch(XposedModule module, int entryPoint) {
-        try {
-            IBinder cs = (IBinder) serviceManagerGet("contextual_search");
-            if (cs == null) return false;
-            Class<?> stub = Class.forName(
-                    "android.app.contextualsearch.IContextualSearchManager$Stub");
-            Object icsm = stub.getMethod("asInterface", IBinder.class).invoke(null, cs);
-            Class<?> icsmClass = Class.forName(
-                    "android.app.contextualsearch.IContextualSearchManager");
-            Method start;
-            try {
-                start = icsmClass.getDeclaredMethod("startContextualSearch", int.class);
-            } catch (NoSuchMethodException e) {
-                Class<?> cfg = Class.forName("android.app.contextualsearch.ContextualSearchConfig");
-                start = icsmClass.getDeclaredMethod("startContextualSearch", int.class, cfg);
-            }
-            start.setAccessible(true);
-            Object[] args = start.getParameterTypes().length == 1
-                    ? new Object[]{entryPoint}
-                    : new Object[]{entryPoint, null};
-            start.invoke(icsm, args);
-            return true;
-        } catch (Throwable t) {
-            log(module, "triggerContextualSearch failed: " + t);
-            return false;
-        }
-    }
-
-    private static Object serviceManagerGet(String name) throws Exception {
-        Class<?> sm = Class.forName("android.os.ServiceManager");
-        return sm.getMethod("getService", String.class).invoke(null, name);
-    }
-
     // ---- helpers ----
 
     private static <T> T withPermissionBypass(ThrowingSupplier<T> block) throws Throwable {
@@ -387,16 +430,19 @@ public final class CircleToSearchHooker {
         }
     }
 
-    private static boolean setStaticField(Class<?> clazz, String name, Object value) {
+    private static boolean setStaticField(
+            XposedModule module, Class<?> clazz, String name, Object value) {
+        Throwable unsafeErr = null;
         try {
             Field f = clazz.getDeclaredField(name);
             f.setAccessible(true);
-            // Strategy 1: sun.misc.Unsafe bypasses static final and Android 17 hidden-API restrictions
-            // on Field.accessFlags.
-            if (putStaticFieldWithUnsafe(f, value)) {
-                return Objects.equals(value, f.get(null));
+            try {
+                if (putStaticFieldWithUnsafe(f, value)) {
+                    return Objects.equals(value, f.get(null));
+                }
+            } catch (Throwable t) {
+                unsafeErr = t;
             }
-            // Strategy 2: fallback to clearing Modifier.FINAL on older Android versions.
             try {
                 Field accessFlags = Field.class.getDeclaredField("accessFlags");
                 accessFlags.setAccessible(true);
@@ -405,40 +451,59 @@ public final class CircleToSearchHooker {
             }
             f.set(null, value);
             return Objects.equals(value, f.get(null));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if ("MODEL".equals(name)) {
+                log(module, "Build.MODEL spoof failed: reflect=" + t + " unsafe=" + unsafeErr);
+            }
             return false;
         }
     }
 
-    private static boolean putStaticFieldWithUnsafe(Field field, Object value) {
-        try {
-            Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
-            Field theUnsafeField = unsafeClass.getDeclaredField("theUnsafe");
-            theUnsafeField.setAccessible(true);
-            Object unsafe = theUnsafeField.get(null);
-            if (unsafe == null) return false;
+    private static boolean putStaticFieldWithUnsafe(Field field, Object value) throws Throwable {
+        Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+        Field theUnsafeField = unsafeClass.getDeclaredField("theUnsafe");
+        theUnsafeField.setAccessible(true);
+        Object unsafe = theUnsafeField.get(null);
+        if (unsafe == null) return false;
 
-            Object base;
-            long offset;
-            try {
-                Method baseMethod = unsafeClass.getMethod("staticFieldBase", Field.class);
-                Method offsetMethod = unsafeClass.getMethod("staticFieldOffset", Field.class);
-                base = baseMethod.invoke(unsafe, field);
-                offset = (Long) offsetMethod.invoke(unsafe, field);
-            } catch (NoSuchMethodException artFallback) {
-                // Android ART stores static fields directly on the declaring Class<?> object
-                // and exposes objectFieldOffset(Field) on sun.misc.Unsafe.
-                Method objOffsetMethod = unsafeClass.getMethod("objectFieldOffset", Field.class);
-                base = field.getDeclaringClass();
-                offset = (Long) objOffsetMethod.invoke(unsafe, field);
-            }
-            Method putObject = unsafeClass.getMethod(
-                    "putObject", Object.class, long.class, Object.class);
-            putObject.invoke(unsafe, base, offset, value);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
+        Object base;
+        long offset;
+        try {
+            Method baseMethod = unsafeClass.getMethod("staticFieldBase", Field.class);
+            Method offsetMethod = unsafeClass.getMethod("staticFieldOffset", Field.class);
+            base = baseMethod.invoke(unsafe, field);
+            offset = (Long) offsetMethod.invoke(unsafe, field);
+        } catch (NoSuchMethodException artFallback) {
+            // Android ART stores static fields directly on the declaring Class<?> object.
+            // Unsafe.objectFieldOffset rejects static fields, so read Field.offset (an instance field
+            // of java.lang.reflect.Field) or Field.getOffset() to obtain the exact slot offset.
+            base = field.getDeclaringClass();
+            offset = resolveArtFieldOffset(unsafeClass, unsafe, field);
+            if (offset <= 0) return false;
         }
+        Method putObject = unsafeClass.getMethod(
+                "putObject", Object.class, long.class, Object.class);
+        putObject.invoke(unsafe, base, offset, value);
+        return true;
+    }
+
+    @SuppressLint({"SoonBlockedPrivateApi", "DiscouragedPrivateApi"})
+    private static long resolveArtFieldOffset(
+            Class<?> unsafeClass, Object unsafe, Field targetField) throws Throwable {
+        try {
+            Method getOffset = Field.class.getDeclaredMethod("getOffset");
+            getOffset.setAccessible(true);
+            Object off = getOffset.invoke(targetField);
+            if (off instanceof Integer) {
+                return ((Integer) off).longValue();
+            }
+        } catch (Throwable ignored) {
+        }
+        Field offsetField = Field.class.getDeclaredField("offset");
+        Method objOffset = unsafeClass.getMethod("objectFieldOffset", Field.class);
+        long metaOffset = (Long) objOffset.invoke(unsafe, offsetField);
+        Method getInt = unsafeClass.getMethod("getInt", Object.class, long.class);
+        return ((Integer) getInt.invoke(unsafe, targetField, metaOffset)).longValue();
     }
 
     private static void unhookAll(List<HookHandle> handles) {

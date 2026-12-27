@@ -1,5 +1,7 @@
 package io.github.fulu2778.geminimi.hooks;
 
+import android.content.Intent;
+
 import io.github.fulu2778.geminimi.Constants;
 import io.github.fulu2778.geminimi.ModuleConfig;
 
@@ -8,6 +10,7 @@ import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 public final class HookPolicy {
@@ -16,6 +19,12 @@ public final class HookPolicy {
 
     private static final int ROOT_UID = 0;
     private static final int SYSTEM_UID = 1000;
+
+    public enum VoiceIntentRoute {
+        CIRCLE_TO_SEARCH,
+        GEMINI_OVERLAY,
+        PASSTHROUGH
+    }
 
     private static final Set<String> EXACT_POWER_ASSIST_METHODS = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList(
@@ -26,12 +35,24 @@ public final class HookPolicy {
                     "launchVoiceAssistWithWakeLock"
             )));
 
-    private static final Set<String> ALLOWED_CS_PACKAGES = Collections.unmodifiableSet(
+    private static final Set<String> ALLOWED_BRIDGE_PACKAGES = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList(
                     Constants.XIAOAI_PKG,
                     Constants.MIUI_HOME_PKG,
                     Constants.SYSTEMUI_PKG,
-                    Constants.GSB_PKG
+                    Constants.GSB_PKG,
+                    Constants.MODULE_PKG
+            )));
+
+    private static final Set<String> SPOOFED_PIXEL_FEATURES = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "com.google.android.feature.GOOGLE_EXPERIENCE",
+                    "com.google.android.feature.PIXEL_EXPERIENCE",
+                    "com.google.android.feature.PIXEL_2023_EXPERIENCE",
+                    "com.google.android.feature.PIXEL_2024_EXPERIENCE",
+                    "com.google.android.feature.PIXEL_2024_MIDYEAR_EXPERIENCE",
+                    "com.google.android.feature.PIXEL_2025_EXPERIENCE",
+                    "com.google.android.feature.NEXT_GENERATION_ASSISTANT"
             )));
 
     private HookPolicy() {}
@@ -74,8 +95,15 @@ public final class HookPolicy {
         return POWER_LONG_PRESS_SHORTCUT.equals(shortcut);
     }
 
+    static boolean shouldTakeoverShortcut(String shortcut, boolean takeoverAllShortcuts) {
+        if (isPowerLongPressShortcut(shortcut)) {
+            return true;
+        }
+        return takeoverAllShortcuts && shortcut != null && !shortcut.trim().isEmpty();
+    }
+
     /**
-     * Authorize callers allowed to invoke bridged startContextualSearch.
+     * Authorize callers allowed to invoke bridged startContextualSearch / showSessionForActiveService.
      * Prevents unprivileged third-party apps from abusing our system_server permission bypass.
      */
     static boolean isAllowedContextualSearchCaller(int callingUid, String[] callerPackages) {
@@ -86,11 +114,59 @@ public final class HookPolicy {
             return false;
         }
         for (String pkg : callerPackages) {
-            if (pkg != null && ALLOWED_CS_PACKAGES.contains(pkg)) {
+            if (pkg != null && ALLOWED_BRIDGE_PACKAGES.contains(pkg)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Allowlist for cross-process VoiceInteraction bridge (XiaoAi BT/voice redirect + module self-test).
+     */
+    static boolean isAllowedAssistBridgeCaller(int callingUid, String[] callerPackages) {
+        return isAllowedContextualSearchCaller(callingUid, callerPackages);
+    }
+
+    /**
+     * Classifies Intents arriving at XiaoAi VoiceService.onStartCommand into Circle to Search,
+     * Gemini Overlay, or passthrough.
+     */
+    static VoiceIntentRoute classifyXiaoAiVoiceIntent(
+            String action, String startFrom, boolean csEnabled, boolean takeoverBtAndVoice) {
+        if (action == null) {
+            return VoiceIntentRoute.PASSTHROUGH;
+        }
+        if (Constants.ACTION_XIAOAI_BLUETOOTH.equals(action)
+                || Constants.ACTION_XIAOAI_VOICE_TRIGGER.equals(action)
+                || Intent.ACTION_VOICE_COMMAND.equals(action)) {
+            return takeoverBtAndVoice
+                    ? VoiceIntentRoute.GEMINI_OVERLAY
+                    : VoiceIntentRoute.PASSTHROUGH;
+        }
+        if (Intent.ACTION_ASSIST.equals(action)) {
+            if (isVoiceOrHardwareAssistOrigin(startFrom)) {
+                if (takeoverBtAndVoice) return VoiceIntentRoute.GEMINI_OVERLAY;
+                if (csEnabled) return VoiceIntentRoute.CIRCLE_TO_SEARCH;
+                return VoiceIntentRoute.PASSTHROUGH;
+            }
+            if (csEnabled) return VoiceIntentRoute.CIRCLE_TO_SEARCH;
+            if (takeoverBtAndVoice) return VoiceIntentRoute.GEMINI_OVERLAY;
+        }
+        return VoiceIntentRoute.PASSTHROUGH;
+    }
+
+    private static boolean isVoiceOrHardwareAssistOrigin(String startFrom) {
+        if (startFrom == null || startFrom.isEmpty()) {
+            return false;
+        }
+        String lower = startFrom.toLowerCase(Locale.ROOT);
+        return lower.contains("bluetooth")
+                || lower.contains("headset")
+                || lower.contains("earphone")
+                || lower.contains("power")
+                || lower.contains("voice_trigger")
+                || lower.contains("ai_key");
     }
 
     /**
@@ -113,6 +189,23 @@ public final class HookPolicy {
             return null;
         }
         return isRecogKey ? Constants.GSB_RECOG_SERVICE : Constants.GSB_ASSIST_SERVICE;
+    }
+
+    /**
+     * Prevents MIUI/XiaoAi from re-enabling Settings.System.long_press_power_launch_xiaoai=1.
+     */
+    static String rewriteProtectedSystemSetting(String key, String value) {
+        if (Constants.SYSTEM_XIAOAI_POWER_KEY.equals(key) && "1".equals(value)) {
+            return "0";
+        }
+        return null;
+    }
+
+    /**
+     * Pixel Experience features spoofed exclusively inside the Google App process.
+     */
+    static boolean isSpoofedPixelFeature(String featureName) {
+        return featureName != null && SPOOFED_PIXEL_FEATURES.contains(featureName);
     }
 
     /**
