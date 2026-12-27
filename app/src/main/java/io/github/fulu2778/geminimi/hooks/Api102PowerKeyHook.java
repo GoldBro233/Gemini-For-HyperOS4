@@ -137,25 +137,24 @@ public final class Api102PowerKeyHook {
             HookHandle h = module.hook(m).intercept(new Hooker() {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
+                    if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                        return chain.proceed();
+                    }
                     try {
-                        if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                            return chain.proceed();
-                        }
                         Object arg0 = chain.getArg(0);
                         String shortcut = arg0 instanceof String ? (String) arg0 : null;
-                        if (!HookPolicy.isPowerLongPressShortcut(shortcut)) {
-                            return chain.proceed();
-                        }
-                        if (consumeTimerFired()) {
-                            return skipResult(m);
-                        }
-                        Object thisObj = chain.getThisObject();
-                        Context ctx = thisObj != null ? (Context) getField(thisObj, "mContext") : null;
-                        if (ctx == null) {
-                            ctx = getSystemContext();
-                        }
-                        if (ctx != null && sendAssist(module, ctx)) {
-                            return skipResult(m);
+                        if (HookPolicy.isPowerLongPressShortcut(shortcut)) {
+                            if (consumeTimerFired()) {
+                                return skipResult(m);
+                            }
+                            Object thisObj = chain.getThisObject();
+                            Context ctx = thisObj != null ? (Context) getField(thisObj, "mContext") : null;
+                            if (ctx == null) {
+                                ctx = getSystemContext();
+                            }
+                            if (ctx != null && sendAssist(module, ctx)) {
+                                return skipResult(m);
+                            }
                         }
                     } catch (Throwable t) {
                         log(module, "ShortCutActionsUtils#launchVoiceAssistant failed: " + t);
@@ -226,45 +225,12 @@ public final class Api102PowerKeyHook {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
-                        try {
-                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                                return chain.proceed();
+                        if (ModuleConfig.isPowerKeyEnabled(module)) {
+                            try {
+                                handlePowerKeyDown(module, chain);
+                            } catch (Throwable t) {
+                                log(module, "hookPowerKeyDown callback failed: " + t);
                             }
-                            if (!(chain.getArg(0) instanceof KeyEvent)) {
-                                return chain.proceed();
-                            }
-                            KeyEvent event = (KeyEvent) chain.getArg(0);
-                            if (event.getAction() != KeyEvent.ACTION_DOWN
-                                    || event.getRepeatCount() != 0
-                                    || event.isCanceled()) {
-                                return chain.proceed();
-                            }
-                            Object pwmObj = chain.getThisObject();
-                            Context ctx = pwmObj != null ? (Context) getField(pwmObj, "mContext") : null;
-                            if (ctx == null) {
-                                return chain.proceed();
-                            }
-                            if (!isInteractivePowerPress(chain, ctx)) {
-                                logVerbose(module, "skip power timer: screen not interactive");
-                                return chain.proceed();
-                            }
-                            if (isPowerComboActive(pwmObj)) {
-                                logVerbose(module, "skip power timer: key combination active");
-                                return chain.proceed();
-                            }
-                            synchronized (POWER_LOCK) {
-                                if (!sPowerKeyDown) {
-                                    sPowerKeyDown = true;
-                                    sTimerFired = false;
-                                    sPowerKeyConsumedByGemini = false;
-                                    sVibrated = false;
-                                    sPwmObject = pwmObj;
-                                    long gen = ++sPressGeneration;
-                                    schedulePowerTimerLocked(module, ctx, pwmObj, gen);
-                                }
-                            }
-                        } catch (Throwable t) {
-                            log(module, "hookPowerKeyDown callback failed: " + t);
                         }
                         return chain.proceed();
                     }
@@ -274,6 +240,42 @@ public final class Api102PowerKeyHook {
             }
         } catch (Throwable t) {
             log(module, "hookPowerKeyDown failed: " + t);
+        }
+    }
+
+    private static void handlePowerKeyDown(XposedModule module, Chain chain) {
+        if (!(chain.getArg(0) instanceof KeyEvent)) {
+            return;
+        }
+        KeyEvent event = (KeyEvent) chain.getArg(0);
+        if (event.getAction() != KeyEvent.ACTION_DOWN
+                || event.getRepeatCount() != 0
+                || event.isCanceled()) {
+            return;
+        }
+        Object pwmObj = chain.getThisObject();
+        Context ctx = pwmObj != null ? (Context) getField(pwmObj, "mContext") : null;
+        if (ctx == null) {
+            return;
+        }
+        if (!isInteractivePowerPress(chain, ctx)) {
+            logVerbose(module, "skip power timer: screen not interactive");
+            return;
+        }
+        if (isPowerComboActive(pwmObj)) {
+            logVerbose(module, "skip power timer: key combination active");
+            return;
+        }
+        synchronized (POWER_LOCK) {
+            if (!sPowerKeyDown) {
+                sPowerKeyDown = true;
+                sTimerFired = false;
+                sPowerKeyConsumedByGemini = false;
+                sVibrated = false;
+                sPwmObject = pwmObj;
+                long gen = ++sPressGeneration;
+                schedulePowerTimerLocked(module, ctx, pwmObj, gen);
+            }
         }
     }
 
@@ -454,21 +456,22 @@ public final class Api102PowerKeyHook {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
+                        if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                            return chain.proceed();
+                        }
                         try {
-                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                                return chain.proceed();
-                            }
                             Object thisObj = chain.getThisObject();
-                            if (thisObj == null) return chain.proceed();
-                            if (consumeTimerFired()) {
-                                return null;
-                            }
-                            Context ctx = (Context) getField(thisObj, "mContext");
-                            if (ctx != null && sendAssist(module, ctx)) {
-                                synchronized (POWER_LOCK) {
-                                    sPowerKeyConsumedByGemini = true;
+                            if (thisObj != null) {
+                                if (consumeTimerFired()) {
+                                    return null;
                                 }
-                                return null;
+                                Context ctx = (Context) getField(thisObj, "mContext");
+                                if (ctx != null && sendAssist(module, ctx)) {
+                                    synchronized (POWER_LOCK) {
+                                        sPowerKeyConsumedByGemini = true;
+                                    }
+                                    return null;
+                                }
                             }
                         } catch (Throwable t) {
                             log(module, "PowerKeyRule.onMiuiLongPress failed: " + t);
@@ -642,26 +645,26 @@ public final class Api102PowerKeyHook {
                     HookHandle h = module.hook(m).intercept(new Hooker() {
                         @Override
                         public Object intercept(Chain chain) throws Throwable {
-                            try {
-                                if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                                    return chain.proceed();
-                                }
-                                Object[] args = chain.getArgs().toArray();
-                                if (args.length >= 2
-                                        && args[0] instanceof String && args[1] instanceof String) {
-                                    String key = (String) args[0];
-                                    String val = (String) args[1];
-                                    String replacement = HookPolicy.rewriteProtectedSecureSetting(key, val);
-                                    if (replacement != null) {
-                                        args[1] = replacement;
-                                        log(module, "SettingsProvider rewrote " + key + "=" + val + " -> Google");
-                                        return chain.proceed(args);
+                            Object[] modifiedArgs = null;
+                            if (ModuleConfig.isPowerKeyEnabled(module)) {
+                                try {
+                                    Object[] args = chain.getArgs().toArray();
+                                    if (args.length >= 2
+                                            && args[0] instanceof String && args[1] instanceof String) {
+                                        String key = (String) args[0];
+                                        String val = (String) args[1];
+                                        String replacement = HookPolicy.rewriteProtectedSecureSetting(key, val);
+                                        if (replacement != null) {
+                                            args[1] = replacement;
+                                            log(module, "SettingsProvider rewrote " + key + "=" + val + " -> Google");
+                                            modifiedArgs = args;
+                                        }
                                     }
+                                } catch (Throwable t) {
+                                    log(module, "SettingsProvider mutateSecureSetting hook error: " + t);
                                 }
-                            } catch (Throwable t) {
-                                log(module, "SettingsProvider mutateSecureSetting hook error: " + t);
                             }
-                            return chain.proceed();
+                            return modifiedArgs != null ? chain.proceed(modifiedArgs) : chain.proceed();
                         }
                     });
                     sSystemHandles.add(h);
@@ -671,24 +674,24 @@ public final class Api102PowerKeyHook {
                     HookHandle h = module.hook(m).intercept(new Hooker() {
                         @Override
                         public Object intercept(Chain chain) throws Throwable {
-                            try {
-                                if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                                    return chain.proceed();
+                            Object[] modifiedArgs = null;
+                            if (ModuleConfig.isPowerKeyEnabled(module)) {
+                                try {
+                                    Object[] args = chain.getArgs().toArray();
+                                    if (args.length >= 2
+                                            && Constants.GLOBAL_POWER_LONG_PRESS.equals(args[0])
+                                            && args[1] instanceof String
+                                            && !String.valueOf(Constants.LONG_PRESS_POWER_ASSIST).equals(args[1])) {
+                                        log(module, "SettingsProvider rewrote power_button_long_press="
+                                                + args[1] + " -> " + Constants.LONG_PRESS_POWER_ASSIST);
+                                        args[1] = String.valueOf(Constants.LONG_PRESS_POWER_ASSIST);
+                                        modifiedArgs = args;
+                                    }
+                                } catch (Throwable t) {
+                                    log(module, "SettingsProvider mutateGlobalSetting hook error: " + t);
                                 }
-                                Object[] args = chain.getArgs().toArray();
-                                if (args.length >= 2
-                                        && Constants.GLOBAL_POWER_LONG_PRESS.equals(args[0])
-                                        && args[1] instanceof String
-                                        && !String.valueOf(Constants.LONG_PRESS_POWER_ASSIST).equals(args[1])) {
-                                    log(module, "SettingsProvider rewrote power_button_long_press="
-                                            + args[1] + " -> " + Constants.LONG_PRESS_POWER_ASSIST);
-                                    args[1] = String.valueOf(Constants.LONG_PRESS_POWER_ASSIST);
-                                    return chain.proceed(args);
-                                }
-                            } catch (Throwable t) {
-                                log(module, "SettingsProvider mutateGlobalSetting hook error: " + t);
                             }
-                            return chain.proceed();
+                            return modifiedArgs != null ? chain.proceed(modifiedArgs) : chain.proceed();
                         }
                     });
                     sSystemHandles.add(h);
@@ -710,26 +713,26 @@ public final class Api102PowerKeyHook {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
-                        try {
-                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                                return chain.proceed();
+                        Object[] modifiedArgs = null;
+                        if (ModuleConfig.isPowerKeyEnabled(module)) {
+                            try {
+                                Object[] args = chain.getArgs().toArray();
+                                if (args.length >= 3
+                                        && args[1] instanceof String && args[2] instanceof String) {
+                                    String key = (String) args[1];
+                                    String val = (String) args[2];
+                                    String replacement = HookPolicy.rewriteProtectedSecureSetting(key, val);
+                                    if (replacement != null) {
+                                        args[2] = replacement;
+                                        log(module, "rewrote " + key + "=" + val + " -> Google");
+                                        modifiedArgs = args;
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                log(module, "hookSettingsRewriteBlock error: " + t);
                             }
-                            Object[] args = chain.getArgs().toArray();
-                            if (args.length < 3
-                                    || !(args[1] instanceof String) || !(args[2] instanceof String)) {
-                                return chain.proceed();
-                            }
-                            String key = (String) args[1];
-                            String val = (String) args[2];
-                            String replacement = HookPolicy.rewriteProtectedSecureSetting(key, val);
-                            if (replacement == null) return chain.proceed();
-                            args[2] = replacement;
-                            log(module, "rewrote " + key + "=" + val + " -> Google");
-                            return chain.proceed(args);
-                        } catch (Throwable t) {
-                            log(module, "hookSettingsRewriteBlock error: " + t);
-                            return chain.proceed();
                         }
+                        return modifiedArgs != null ? chain.proceed(modifiedArgs) : chain.proceed();
                     }
                 });
                 sSystemHandles.add(h);
@@ -756,20 +759,20 @@ public final class Api102PowerKeyHook {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
-                        try {
-                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                                return chain.proceed();
+                        Object[] modifiedArgs = null;
+                        if (ModuleConfig.isPowerKeyEnabled(module)) {
+                            try {
+                                Object[] args = chain.getArgs().toArray();
+                                if (args.length >= 2 && args[0] instanceof String
+                                        && HookPolicy.isPowerWakeupKey((String) args[0])) {
+                                    args[1] = false;
+                                    modifiedArgs = args;
+                                }
+                            } catch (Throwable t) {
+                                log(module, "xiaomi putBoolean hook error: " + t);
                             }
-                            Object[] args = chain.getArgs().toArray();
-                            if (args.length >= 2 && args[0] instanceof String
-                                    && HookPolicy.isPowerWakeupKey((String) args[0])) {
-                                args[1] = false;
-                                return chain.proceed(args);
-                            }
-                        } catch (Throwable t) {
-                            log(module, "xiaomi putBoolean hook error: " + t);
                         }
-                        return chain.proceed();
+                        return modifiedArgs != null ? chain.proceed(modifiedArgs) : chain.proceed();
                     }
                 });
                 sXiaoAiHandles.add(h);
@@ -785,17 +788,16 @@ public final class Api102PowerKeyHook {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
-                        try {
-                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                                return chain.proceed();
+                        if (ModuleConfig.isPowerKeyEnabled(module)) {
+                            try {
+                                Object arg0 = chain.getArg(0);
+                                if (arg0 instanceof String
+                                        && HookPolicy.isPowerWakeupKey((String) arg0)) {
+                                    return false;
+                                }
+                            } catch (Throwable t) {
+                                log(module, "xiaomi getBoolean hook error: " + t);
                             }
-                            Object arg0 = chain.getArg(0);
-                            if (arg0 instanceof String
-                                    && HookPolicy.isPowerWakeupKey((String) arg0)) {
-                                return false;
-                            }
-                        } catch (Throwable t) {
-                            log(module, "xiaomi getBoolean hook error: " + t);
                         }
                         return chain.proceed();
                     }
@@ -824,20 +826,19 @@ public final class Api102PowerKeyHook {
             HookHandle h = module.hook(m).intercept(new Hooker() {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
+                    if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                        return chain.proceed();
+                    }
                     try {
-                        if (!ModuleConfig.isPowerKeyEnabled(module)) {
-                            return chain.proceed();
-                        }
                         if (consumeTimerFired()) {
                             return skipResult(m);
                         }
                         Object thisObj = chain.getThisObject();
-                        if (thisObj == null) {
-                            return chain.proceed();
-                        }
-                        Context ctx = (Context) getField(thisObj, "mContext");
-                        if (ctx != null && sendAssist(module, ctx)) {
-                            return skipResult(m);
+                        if (thisObj != null) {
+                            Context ctx = (Context) getField(thisObj, "mContext");
+                            if (ctx != null && sendAssist(module, ctx)) {
+                                return skipResult(m);
+                            }
                         }
                     } catch (Throwable t) {
                         log(module, desc + " callback failed: " + t);

@@ -306,10 +306,10 @@ public final class CircleToSearchHooker {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
+                        if (!ModuleConfig.isCircleToSearchEnabled(module)) {
+                            return chain.proceed();
+                        }
                         try {
-                            if (!ModuleConfig.isCircleToSearchEnabled(module)) {
-                                return chain.proceed();
-                            }
                             Object arg0 = chain.getArg(0);
                             if (arg0 instanceof Intent
                                     && Intent.ACTION_ASSIST.equals(((Intent) arg0).getAction())) {
