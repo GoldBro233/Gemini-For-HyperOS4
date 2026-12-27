@@ -5,7 +5,9 @@ import android.util.Log;
 import io.github.fulu2778.geminimi.hooks.Api102PowerKeyHook;
 import io.github.fulu2778.geminimi.hooks.CircleToSearchHooker;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
@@ -17,97 +19,189 @@ import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam;
 
 public class HookEntry extends XposedModule {
 
-    private static HookEntry instance;
+    private static final String STATE_IS_SYSTEM_SERVER = "isSystemServer";
+    private static final String STATE_PROCESS_NAME = "processName";
+    private static final String STATE_PACKAGE_NAME = "packageName";
+    private static final String STATE_CLASS_LOADER = "classLoader";
 
-    public static HookEntry getInstance() {
-        return instance;
-    }
+    private static volatile boolean sIsSystemServer;
+    private static volatile String sProcessName;
+    private static volatile String sPackageName;
+    private static volatile ClassLoader sTargetClassLoader;
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
-        instance = this;
-        log(Log.INFO, Constants.TAG, "API102 module loaded in " + param.getProcessName());
+        sIsSystemServer = param.isSystemServer();
+        sProcessName = param.getProcessName();
+        log(Log.INFO, Constants.TAG,
+                "API102 module loaded in " + sProcessName + " (systemServer=" + sIsSystemServer + ")");
     }
 
     @Override
     public void onSystemServerStarting(SystemServerStartingParam param) {
-        instance = this;
+        sIsSystemServer = true;
+        sTargetClassLoader = param.getClassLoader();
         log(Log.INFO, Constants.TAG, "API102 system_server starting");
+        installSystemServerHooks(sTargetClassLoader);
+    }
+
+    @Override
+    public void onPackageLoaded(PackageLoadedParam param) {
+        if (!param.isFirstPackage()) {
+            return;
+        }
+        String pkg = param.getPackageName();
+        ClassLoader cl = param.getDefaultClassLoader();
+        sPackageName = pkg;
+        sTargetClassLoader = cl;
+        installAppHooks(pkg, cl);
+    }
+
+    @Override
+    public boolean onHotReloading(HotReloadingParam param) {
+        Api102PowerKeyHook.cleanupBeforeHotReload();
+        Map<String, Object> state = new HashMap<>();
+        state.put(STATE_IS_SYSTEM_SERVER, sIsSystemServer);
+        if (sProcessName != null) {
+            state.put(STATE_PROCESS_NAME, sProcessName);
+        }
+        if (sPackageName != null) {
+            state.put(STATE_PACKAGE_NAME, sPackageName);
+        }
+        if (sTargetClassLoader != null) {
+            state.put(STATE_CLASS_LOADER, sTargetClassLoader);
+        }
+        param.setSavedInstanceState(state);
+        return true;
+    }
+
+    @Override
+    public void onHotReloaded(HotReloadedParam param) {
+        boolean isSystemServer = param.isSystemServer();
+        String processName = param.getProcessName();
+        String pkgName = null;
+        ClassLoader targetCl = null;
+
+        Object saved = param.getSavedInstanceState();
+        if (saved instanceof Map<?, ?>) {
+            Map<?, ?> map = (Map<?, ?>) saved;
+            Object savedSys = map.get(STATE_IS_SYSTEM_SERVER);
+            if (savedSys instanceof Boolean) {
+                isSystemServer = (Boolean) savedSys;
+            }
+            Object savedProc = map.get(STATE_PROCESS_NAME);
+            if (savedProc instanceof String) {
+                processName = (String) savedProc;
+            }
+            Object savedPkg = map.get(STATE_PACKAGE_NAME);
+            if (savedPkg instanceof String) {
+                pkgName = (String) savedPkg;
+            }
+            Object savedCl = map.get(STATE_CLASS_LOADER);
+            if (savedCl instanceof ClassLoader) {
+                targetCl = (ClassLoader) savedCl;
+            }
+        }
+
+        List<HookHandle> oldHandles = param.getOldHookHandles();
+        if (oldHandles != null) {
+            if (targetCl == null) {
+                targetCl = pickPreferredClassLoader(oldHandles);
+            }
+            for (HookHandle h : oldHandles) {
+                try {
+                    h.unhook();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        if (pkgName == null && !isSystemServer && processName != null) {
+            pkgName = inferPackageFromProcess(processName);
+        }
+
+        sIsSystemServer = isSystemServer;
+        sProcessName = processName;
+        sPackageName = pkgName;
+        sTargetClassLoader = targetCl;
+
+        log(Log.INFO, Constants.TAG,
+                "API102 hot reloaded in " + processName
+                        + " (systemServer=" + isSystemServer + ", pkg=" + pkgName + ")");
+
+        if (isSystemServer) {
+            installSystemServerHooks(targetCl);
+        } else if (pkgName != null) {
+            installAppHooks(pkgName, targetCl);
+        }
+    }
+
+    private void installSystemServerHooks(ClassLoader cl) {
+        if (cl == null) {
+            log(Log.WARN, Constants.TAG, "system_server ClassLoader is null; skip install");
+            return;
+        }
         try {
-            Api102PowerKeyHook.install(this, param.getClassLoader());
+            Api102PowerKeyHook.install(this, cl);
         } catch (Throwable t) {
             log(Log.ERROR, Constants.TAG, "API102 system hook install failed: " + t, t);
         }
-        // Android 15+ 圈定即搜(CS)：system_server 侧。
         try {
-            CircleToSearchHooker.installSystemServer(this, param.getClassLoader());
+            CircleToSearchHooker.installSystemServer(this, cl);
         } catch (Throwable t) {
             log(Log.ERROR, Constants.TAG, "CS system-server install failed: " + t, t);
         }
     }
 
-    @Override
-    public void onPackageLoaded(PackageLoadedParam param) {
-        instance = this;
-        // com.miui.voiceassist hooks are optional for now; main route is in system_server.
-        if (Constants.XIAOAI_PKG.equals(param.getPackageName())) {
-            log(Log.INFO, Constants.TAG, "API102 loaded into " + param.getPackageName());
+    private void installAppHooks(String pkg, ClassLoader cl) {
+        if (Constants.XIAOAI_PKG.equals(pkg)) {
+            log(Log.INFO, Constants.TAG, "API102 loaded into " + pkg);
             try {
-                Api102PowerKeyHook.installXiaoAiHooks(this, param.getDefaultClassLoader());
+                Api102PowerKeyHook.installXiaoAiHooks(this, cl);
             } catch (Throwable t) {
                 log(Log.ERROR, Constants.TAG, "API102 installXiaoAiHooks failed: " + t, t);
             }
-            // 圈定即搜：小白条被路由到小爱 VoiceService 时改走 CS。
             try {
-                CircleToSearchHooker.installXiaoAiVoiceRedirect(this, param.getDefaultClassLoader());
+                CircleToSearchHooker.installXiaoAiVoiceRedirect(this, cl);
             } catch (Throwable t) {
                 log(Log.ERROR, Constants.TAG, "CS xiaoai redirect failed: " + t, t);
             }
-        } else if (Constants.GSB_PKG.equals(param.getPackageName())) {
-            // 圈定即搜：在 Google 进程里伪装成支持 CS 的设备。
+        } else if (Constants.GSB_PKG.equals(pkg)) {
             log(Log.INFO, Constants.TAG, "API102 loaded into Google App");
             try {
-                CircleToSearchHooker.installGoogleDeviceSpoof(this, param.getDefaultClassLoader());
+                CircleToSearchHooker.installGoogleDeviceSpoof(this, cl);
             } catch (Throwable t) {
                 log(Log.ERROR, Constants.TAG, "CS device spoof failed: " + t, t);
             }
         }
     }
 
-    @Override
-    public boolean onHotReloading(HotReloadingParam param) {
-        return true;
+    private static ClassLoader pickPreferredClassLoader(List<HookHandle> handles) {
+        ClassLoader bootCl = Object.class.getClassLoader();
+        ClassLoader fallback = null;
+        for (HookHandle h : handles) {
+            try {
+                ClassLoader candidate = h.getExecutable().getDeclaringClass().getClassLoader();
+                if (candidate == null) continue;
+                if (fallback == null) {
+                    fallback = candidate;
+                }
+                if (candidate != bootCl) {
+                    return candidate;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return fallback;
     }
 
-    @Override
-    public void onHotReloaded(HotReloadedParam param) {
-        instance = this;
-        log(Log.INFO, Constants.TAG, "API102 hot reloaded");
-        try {
-            ClassLoader cl = null;
-            List<HookHandle> oldHandles = param.getOldHookHandles();
-            if (oldHandles != null) {
-                for (HookHandle h : oldHandles) {
-                    try {
-                        cl = h.getExecutable().getDeclaringClass().getClassLoader();
-                        if (cl != null) break;
-                    } catch (Throwable ignored) {
-                    }
-                }
-                for (HookHandle h : oldHandles) {
-                    try {
-                        h.unhook();
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-            if (cl == null) {
-                cl = Api102PowerKeyHook.getLastSystemServerClassLoader();
-            }
-            Api102PowerKeyHook.install(this, cl);
-            CircleToSearchHooker.installSystemServer(this, cl);
-        } catch (Throwable t) {
-            log(Log.ERROR, Constants.TAG, "API102 hot reload reinstall failed: " + t, t);
+    private static String inferPackageFromProcess(String processName) {
+        if (processName.startsWith(Constants.XIAOAI_PKG)) {
+            return Constants.XIAOAI_PKG;
         }
+        if (processName.startsWith(Constants.GSB_PKG)) {
+            return Constants.GSB_PKG;
+        }
+        return null;
     }
 }

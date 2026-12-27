@@ -4,10 +4,24 @@ import android.annotation.SuppressLint;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.provider.Settings;
+import android.os.Binder;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import android.os.UserHandle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+import android.provider.Settings;
+import android.view.KeyEvent;
 
 import io.github.fulu2778.geminimi.Constants;
+import io.github.fulu2778.geminimi.ModuleConfig;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -20,8 +34,8 @@ import io.github.libxposed.api.XposedInterface.Hooker;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * Minimal libxposed API102 port for the OS4 power-key -> Gemini Overlay route.
- * Hot-reload friendly: every install() registers new handles; hot reload unhooks old ones.
+ * libxposed API 102 hook for the HyperOS 4 power-key -> Gemini Overlay route.
+ * Hot-reload safe: uses dedicated worker thread, cleans up timers/handles on reinstall.
  */
 public final class Api102PowerKeyHook {
 
@@ -30,9 +44,12 @@ public final class Api102PowerKeyHook {
     private static final String MIUI_SHORTCUT_ACTIONS =
             "com.miui.server.input.util.ShortCutActionsUtils";
     private static final String FLOATY_ACTIVITY =
-            "com.google.android.googlequicksearchbox/com.google.android.apps.search.assistant.surfaces.voice.robin.ui.floaty.activity.FloatyActivity";
+            "com.google.android.googlequicksearchbox/"
+                    + "com.google.android.apps.search.assistant.surfaces.voice.robin.ui.floaty.activity.FloatyActivity";
     private static final String MIUI_POWER_KEY_RULE =
             "com.android.server.input.shortcut.singlekeyrule.PowerKeyRule";
+    private static final String SETTINGS_PROVIDER =
+            "com.android.providers.settings.SettingsProvider";
 
     private static final int SHOW_WITH_ASSIST = 1;
     private static final int SHOW_WITH_SCREENSHOT = 1 << 1;
@@ -40,30 +57,59 @@ public final class Api102PowerKeyHook {
     private static final int SHOW_POWER_ASSIST_WITH_SCREENSHOT =
             SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT | SHOW_SOURCE_PUSH_TO_TALK;
 
-    private static final List<HookHandle> sHandles = new ArrayList<>();
+    private static final int FLOATY_ACTIVITY_FLAGS =
+            Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_NO_USER_ACTION
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK;
+
+    private static final long FLOATY_LAUNCH_DELAY_MS = 60L;
+    private static final long VIS_RESET_TIMEOUT_MS = 800L;
+    private static final long VIS_RESET_POLL_MS = 25L;
+
+    private static final List<HookHandle> sSystemHandles = new ArrayList<>();
+    private static final List<HookHandle> sXiaoAiHandles = new ArrayList<>();
+    private static final Object POWER_LOCK = new Object();
+
     private static volatile ClassLoader sSystemServerClassLoader;
-    private static android.os.Handler sPowerHandler;
-    private static volatile boolean sPowerKeyDown;
-    private static volatile boolean sTimerFired;
-    private static volatile boolean sVibrated;
-    private static Runnable sPowerMenuTimer;
+    private static HandlerThread sPowerWorkerThread;
+    private static Handler sPowerWorkerHandler;
+    private static Handler sMainHandler;
+
+    private static boolean sPowerKeyDown;
+    private static boolean sTimerFired;
+    private static boolean sPowerKeyConsumedByGemini;
+    private static boolean sVibrated;
+    private static long sPressGeneration;
     private static Object sPwmObject;
     private static Runnable sPowerTimer;
+    private static Runnable sPowerMenuTimer;
 
     private Api102PowerKeyHook() {}
 
-    public static ClassLoader getLastSystemServerClassLoader() {
-        return sSystemServerClassLoader;
-    }
-
-    public static synchronized void install(XposedModule module, ClassLoader cl) throws Exception {
-        for (HookHandle h : sHandles) {
-            try {
-                h.unhook();
-            } catch (Throwable ignored) {
+    public static synchronized void cleanupBeforeHotReload() {
+        cancelPowerTimersLocked();
+        synchronized (POWER_LOCK) {
+            sPowerKeyDown = false;
+            sTimerFired = false;
+            sPowerKeyConsumedByGemini = false;
+            sVibrated = false;
+            sPwmObject = null;
+            if (sPowerWorkerThread != null) {
+                try {
+                    sPowerWorkerThread.quitSafely();
+                } catch (Throwable ignored) {
+                }
+                sPowerWorkerThread = null;
+                sPowerWorkerHandler = null;
             }
         }
-        sHandles.clear();
+    }
+
+    public static synchronized void install(XposedModule module, ClassLoader cl) {
+        unhookAll(sSystemHandles);
+        cancelPowerTimersLocked();
         if (cl != null) {
             sSystemServerClassLoader = cl;
         }
@@ -71,16 +117,59 @@ public final class Api102PowerKeyHook {
             return;
         }
 
-        // MIUI shortcut path: directly starts XiaoAi for long_press_power_key.
+        hookMiuiShortcutLaunchVoiceAssistant(module);
+        hookPhoneWindowManagerAssistMethods(module);
+        hookSystemServerSettings(module);
+        hookSettingsRewriteBlock(module);
+        hookVoiceInteractionSessionReset(module);
+        hookMiuiPowerKeyRule(module);
+        hookPowerKeyDown(module);
+        hookPowerKeyUp(module);
+
+        log(module, "API102 PowerKeyOverlay installed handles=" + sSystemHandles.size());
+    }
+
+    private static void hookMiuiShortcutLaunchVoiceAssistant(XposedModule module) {
         try {
             Class<?> utils = Class.forName(MIUI_SHORTCUT_ACTIONS, false, sSystemServerClassLoader);
-            Method m = utils.getDeclaredMethod("launchVoiceAssistant", String.class, android.os.Bundle.class);
-            hookOne(module, m, "ShortCutActionsUtils#launchVoiceAssistant");
+            Method m = utils.getDeclaredMethod("launchVoiceAssistant", String.class, Bundle.class);
+            m.setAccessible(true);
+            HookHandle h = module.hook(m).intercept(new Hooker() {
+                @Override
+                public Object intercept(Chain chain) throws Throwable {
+                    try {
+                        if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                            return chain.proceed();
+                        }
+                        Object arg0 = chain.getArg(0);
+                        String shortcut = arg0 instanceof String ? (String) arg0 : null;
+                        if (!HookPolicy.isPowerLongPressShortcut(shortcut)) {
+                            return chain.proceed();
+                        }
+                        if (consumeTimerFired()) {
+                            return skipResult(m);
+                        }
+                        Object thisObj = chain.getThisObject();
+                        Context ctx = thisObj != null ? (Context) getField(thisObj, "mContext") : null;
+                        if (ctx == null) {
+                            ctx = getSystemContext();
+                        }
+                        if (ctx != null && sendAssist(module, ctx)) {
+                            return skipResult(m);
+                        }
+                    } catch (Throwable t) {
+                        log(module, "ShortCutActionsUtils#launchVoiceAssistant failed: " + t);
+                    }
+                    return chain.proceed();
+                }
+            });
+            sSystemHandles.add(h);
         } catch (Throwable t) {
             log(module, "ShortCutActionsUtils hook failed: " + t);
         }
+    }
 
-        // AOSP PhoneWindowManager assistant/voice methods.
+    private static void hookPhoneWindowManagerAssistMethods(XposedModule module) {
         try {
             Class<?> pwm = Class.forName(PWM, false, sSystemServerClassLoader);
             for (Method m : pwm.getDeclaredMethods()) {
@@ -91,15 +180,6 @@ public final class Api102PowerKeyHook {
         } catch (Throwable t) {
             log(module, "PhoneWindowManager scan failed: " + t);
         }
-
-        hookSystemServerSettings(module);
-        hookSettingsRewriteBlock(module);
-        hookVoiceInteractionSessionReset(module);
-        hookMiuiPowerKeyRule(module);
-        hookPowerKeyDown(module);
-        hookPowerKeyUp(module);
-
-        log(module, "API102 PowerKeyOverlay installed handles=" + sHandles.size());
     }
 
     private static void hookPowerKeyUp(XposedModule module) {
@@ -111,18 +191,17 @@ public final class Api102PowerKeyHook {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
+                        boolean consumedByGemini = false;
                         try {
-                            sPowerKeyDown = false;
-                            sVibrated = false;
-                            if (sPowerHandler != null) {
-                                if (sPowerTimer != null) {
-                                    sPowerHandler.removeCallbacks(sPowerTimer);
-                                    sPowerTimer = null;
-                                }
-                                if (sPowerMenuTimer != null) {
-                                    sPowerHandler.removeCallbacks(sPowerMenuTimer);
-                                    sPowerMenuTimer = null;
-                                }
+                            synchronized (POWER_LOCK) {
+                                sPowerKeyDown = false;
+                                sVibrated = false;
+                                consumedByGemini = sPowerKeyConsumedByGemini;
+                                sPowerKeyConsumedByGemini = false;
+                                cancelPowerTimersAlreadyLocked();
+                            }
+                            if (consumedByGemini) {
+                                markPowerKeyHandled(chain.getThisObject());
                             }
                         } catch (Throwable t) {
                             log(module, "hookPowerKeyUp failed: " + t);
@@ -130,7 +209,7 @@ public final class Api102PowerKeyHook {
                         return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sSystemHandles.add(h);
                 break;
             }
         } catch (Throwable t) {
@@ -148,24 +227,40 @@ public final class Api102PowerKeyHook {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
                         try {
-                            if (chain.getArg(0) instanceof android.view.KeyEvent) {
-                                android.view.KeyEvent event = (android.view.KeyEvent) chain.getArg(0);
-                                Context ctx = (Context) getField(chain.getThisObject(), "mContext");
-                                if (ctx != null) {
-                                    if (event.getAction() == android.view.KeyEvent.ACTION_DOWN
-                                            && !sPowerKeyDown) {
-                                        sPowerKeyDown = true;
-                                        sTimerFired = false;
-                                        sVibrated = false;
-                                        sPwmObject = chain.getThisObject();
-                                        schedulePowerTimer(module, ctx);
-                                    } else if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
-                                        sPowerKeyDown = false;
-                                        if (sPowerTimer != null) {
-                                            sPowerHandler.removeCallbacks(sPowerTimer);
-                                            sPowerTimer = null;
-                                        }
-                                    }
+                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                                return chain.proceed();
+                            }
+                            if (!(chain.getArg(0) instanceof KeyEvent)) {
+                                return chain.proceed();
+                            }
+                            KeyEvent event = (KeyEvent) chain.getArg(0);
+                            if (event.getAction() != KeyEvent.ACTION_DOWN
+                                    || event.getRepeatCount() != 0
+                                    || event.isCanceled()) {
+                                return chain.proceed();
+                            }
+                            Object pwmObj = chain.getThisObject();
+                            Context ctx = pwmObj != null ? (Context) getField(pwmObj, "mContext") : null;
+                            if (ctx == null) {
+                                return chain.proceed();
+                            }
+                            if (!isInteractivePowerPress(chain, ctx)) {
+                                logVerbose(module, "skip power timer: screen not interactive");
+                                return chain.proceed();
+                            }
+                            if (isPowerComboActive(pwmObj)) {
+                                logVerbose(module, "skip power timer: key combination active");
+                                return chain.proceed();
+                            }
+                            synchronized (POWER_LOCK) {
+                                if (!sPowerKeyDown) {
+                                    sPowerKeyDown = true;
+                                    sTimerFired = false;
+                                    sPowerKeyConsumedByGemini = false;
+                                    sVibrated = false;
+                                    sPwmObject = pwmObj;
+                                    long gen = ++sPressGeneration;
+                                    schedulePowerTimerLocked(module, ctx, pwmObj, gen);
                                 }
                             }
                         } catch (Throwable t) {
@@ -174,7 +269,7 @@ public final class Api102PowerKeyHook {
                         return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sSystemHandles.add(h);
                 break;
             }
         } catch (Throwable t) {
@@ -182,44 +277,171 @@ public final class Api102PowerKeyHook {
         }
     }
 
-    private static void schedulePowerTimer(final XposedModule module, final Context ctx) {
-        if (sPowerHandler == null) {
-            sPowerHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static boolean isInteractivePowerPress(Chain chain, Context ctx) {
+        try {
+            List<Object> args = chain.getArgs();
+            if (args.size() >= 2 && args.get(1) instanceof Boolean) {
+                return (Boolean) args.get(1);
+            }
+            PowerManager pm = ctx.getSystemService(PowerManager.class);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
         }
-        if (sPowerTimer != null) {
-            sPowerHandler.removeCallbacks(sPowerTimer);
+    }
+
+    private static boolean isPowerComboActive(Object pwmObj) {
+        if (pwmObj == null) return false;
+        try {
+            if (Boolean.TRUE.equals(getField(pwmObj, "mVolumeDownKeyTriggered"))
+                    || Boolean.TRUE.equals(getField(pwmObj, "mVolumeUpKeyTriggered"))
+                    || Boolean.TRUE.equals(getField(pwmObj, "mScreenshotChordVolumeDownKeyTriggered"))) {
+                return true;
+            }
+            Object comboMgr = getField(pwmObj, "mKeyCombinationManager");
+            if (comboMgr != null) {
+                Method isActive = findMethod(comboMgr.getClass(), "isKeyCombinationActive");
+                if (isActive != null) {
+                    isActive.setAccessible(true);
+                    Object active = isActive.invoke(comboMgr);
+                    if (Boolean.TRUE.equals(active)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
         }
+        return false;
+    }
+
+    private static void markPowerKeyHandled(Object pwmObj) {
+        if (pwmObj == null) return;
+        try {
+            setField(pwmObj, "mPowerKeyHandled", true);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object detector = getField(pwmObj, "mSingleKeyGestureDetector");
+            if (detector != null) {
+                Method reset = findMethod(detector.getClass(), "reset");
+                if (reset != null) {
+                    reset.setAccessible(true);
+                    reset.invoke(detector);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Handler ensurePowerWorkerHandlerLocked() {
+        if (sPowerWorkerHandler == null) {
+            sPowerWorkerThread = new HandlerThread("GeminiMi-PowerKey");
+            sPowerWorkerThread.start();
+            sPowerWorkerHandler = new Handler(sPowerWorkerThread.getLooper());
+        }
+        return sPowerWorkerHandler;
+    }
+
+    private static Handler ensureMainHandlerLocked() {
+        if (sMainHandler == null) {
+            sMainHandler = new Handler(Looper.getMainLooper());
+        }
+        return sMainHandler;
+    }
+
+    private static void cancelPowerTimersLocked() {
+        synchronized (POWER_LOCK) {
+            cancelPowerTimersAlreadyLocked();
+        }
+    }
+
+    private static void cancelPowerTimersAlreadyLocked() {
+        if (sPowerWorkerHandler != null) {
+            if (sPowerTimer != null) {
+                sPowerWorkerHandler.removeCallbacks(sPowerTimer);
+                sPowerTimer = null;
+            }
+            if (sPowerMenuTimer != null) {
+                sPowerWorkerHandler.removeCallbacks(sPowerMenuTimer);
+                sPowerMenuTimer = null;
+            }
+        }
+    }
+
+    private static void schedulePowerTimerLocked(
+            final XposedModule module, final Context ctx, final Object pwmObj, final long gen) {
+        Handler worker = ensurePowerWorkerHandlerLocked();
+        final Handler mainHandler = ensureMainHandlerLocked();
+        cancelPowerTimersAlreadyLocked();
+
+        final int longPressMs = ModuleConfig.getPowerLongPressMs(module);
+        final int powerMenuMs = ModuleConfig.getPowerMenuDelayMs(module);
+
         sPowerTimer = new Runnable() {
             @Override
             public void run() {
-                sPowerTimer = null;
-                if (!sPowerKeyDown) return;
-                sTimerFired = true;
-                sendAssist(module, ctx);
+                synchronized (POWER_LOCK) {
+                    sPowerTimer = null;
+                    if (!sPowerKeyDown || sPressGeneration != gen) return;
+                }
+                if (!ModuleConfig.isPowerKeyEnabled(module) || isPowerComboActive(pwmObj)) {
+                    return;
+                }
+                synchronized (POWER_LOCK) {
+                    if (!sPowerKeyDown || sPressGeneration != gen) return;
+                    sTimerFired = true;
+                }
+                boolean launched = sendAssist(module, ctx);
+                if (launched) {
+                    synchronized (POWER_LOCK) {
+                        if (sPressGeneration == gen) {
+                            sPowerKeyConsumedByGemini = true;
+                        }
+                    }
+                    markPowerKeyHandled(pwmObj);
+                }
             }
         };
-        sPowerHandler.postDelayed(sPowerTimer, 500L);
+        worker.postDelayed(sPowerTimer, longPressMs);
 
         sPowerMenuTimer = new Runnable() {
             @Override
             public void run() {
-                sPowerMenuTimer = null;
-                if (!sPowerKeyDown) return;
-                try {
-                    Object pwm = sPwmObject;
-                    if (pwm != null) {
-                        Method m = findMethod(pwm.getClass(), "showGlobalActions");
-                        if (m != null) {
-                            m.setAccessible(true);
-                            m.invoke(pwm);
+                final Object pwm;
+                synchronized (POWER_LOCK) {
+                    sPowerMenuTimer = null;
+                    if (!sPowerKeyDown || sPressGeneration != gen) return;
+                    sPowerKeyConsumedByGemini = true;
+                    pwm = sPwmObject;
+                }
+                if (pwm == null) return;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            Method m = findMethod(pwm.getClass(), "showGlobalActions");
+                            if (m != null) {
+                                m.setAccessible(true);
+                                m.invoke(pwm);
+                            }
+                        } catch (Throwable t) {
+                            log(module, "power menu fallback failed: " + t);
                         }
                     }
-                } catch (Throwable t) {
-                    log(module, "power menu fallback failed: " + t);
-                }
+                });
             }
         };
-        sPowerHandler.postDelayed(sPowerMenuTimer, 3000L);
+        worker.postDelayed(sPowerMenuTimer, powerMenuMs);
+    }
+
+    private static boolean consumeTimerFired() {
+        synchronized (POWER_LOCK) {
+            if (sTimerFired) {
+                sTimerFired = false;
+                return true;
+            }
+            return false;
+        }
     }
 
     private static void hookMiuiPowerKeyRule(XposedModule module) {
@@ -233,15 +455,19 @@ public final class Api102PowerKeyHook {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
                         try {
+                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                                return chain.proceed();
+                            }
                             Object thisObj = chain.getThisObject();
                             if (thisObj == null) return chain.proceed();
-                            Context ctx = (Context) getField(thisObj, "mContext");
-                            if (sTimerFired) {
-                                // 已经由 500ms 自定义计时器触发过，不再重复弹
-                                sTimerFired = false;
+                            if (consumeTimerFired()) {
                                 return null;
                             }
+                            Context ctx = (Context) getField(thisObj, "mContext");
                             if (ctx != null && sendAssist(module, ctx)) {
+                                synchronized (POWER_LOCK) {
+                                    sPowerKeyConsumedByGemini = true;
+                                }
                                 return null;
                             }
                         } catch (Throwable t) {
@@ -250,7 +476,7 @@ public final class Api102PowerKeyHook {
                         return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sSystemHandles.add(h);
             }
         } catch (Throwable t) {
             log(module, "hookMiuiPowerKeyRule failed: " + t);
@@ -271,7 +497,7 @@ public final class Api102PowerKeyHook {
                         try {
                             Object serviceStub = chain.getThisObject();
                             if (serviceStub != null) {
-                                clearStaleVoiceInteractionSession(serviceStub);
+                                clearStaleVoiceInteractionSession(module, serviceStub);
                             }
                         } catch (Throwable t) {
                             log(module, "clearStaleVoiceInteractionSession failed: " + t);
@@ -279,7 +505,7 @@ public final class Api102PowerKeyHook {
                         return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sSystemHandles.add(h);
                 break;
             }
         } catch (Throwable t) {
@@ -287,20 +513,11 @@ public final class Api102PowerKeyHook {
         }
     }
 
-    private static void clearStaleVoiceInteractionSession(Object serviceStub) {
+    private static void clearStaleVoiceInteractionSession(XposedModule module, Object serviceStub) {
         try {
-            Object impl = getField(serviceStub, "mImpl");
-            if (impl == null) return;
-            Object active = getField(impl, "mActiveSession");
-            Object service = getField(impl, "mService");
-            if (active != null) {
-                Object sessionService = getField(active, "mService");
-                if (sessionService != null) {
-                    // 健康的已有会话：不销毁，直接复用，避免影响滑动/其他助手
-                    return;
-                }
+            if (isVoiceInteractionReady(serviceStub)) {
+                return;
             }
-            if (active == null && service != null) return;
 
             Method switchImpl = findMethod(serviceStub.getClass(),
                     "switchImplementationIfNeeded", boolean.class);
@@ -311,27 +528,55 @@ public final class Api102PowerKeyHook {
             if (switchImpl == null) return;
             switchImpl.setAccessible(true);
 
-            // Use the non-locked async variant when available: it posts to FgThread and avoids
-            // "Can't create handler inside thread" crashes.
+            // Trigger async rebind without ever blocking system_server's main thread.
             switchImpl.invoke(serviceStub, true);
 
-            long deadline = SystemClock.uptimeMillis() + 2500;
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                log(module, "voice interaction session reset scheduled asynchronously");
+                return;
+            }
+
+            long deadline = SystemClock.uptimeMillis() + VIS_RESET_TIMEOUT_MS;
             while (SystemClock.uptimeMillis() < deadline) {
-                Object current = getField(serviceStub, "mImpl");
-                if (current == null) {
-                    Thread.sleep(30);
-                    continue;
-                }
-                Object currentActive = getField(current, "mActiveSession");
-                Object currentService = getField(current, "mService");
-                if (currentActive == null && currentService != null) {
-                    log(null, "voice interaction session reset done");
+                if (isVoiceInteractionServiceBound(serviceStub)) {
+                    log(module, "voice interaction session reset done");
                     return;
                 }
-                Thread.sleep(30);
+                try {
+                    Thread.sleep(VIS_RESET_POLL_MS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
         } catch (Throwable t) {
-            log(null, "clearStaleVoiceInteractionSession error: " + t);
+            log(module, "clearStaleVoiceInteractionSession error: " + t);
+        }
+    }
+
+    private static boolean isVoiceInteractionReady(Object serviceStub) {
+        synchronized (serviceStub) {
+            Object impl = getField(serviceStub, "mImpl");
+            if (impl == null) return true;
+            Object active = getField(impl, "mActiveSession");
+            Object service = getField(impl, "mService");
+            if (active != null) {
+                Object sessionService = getField(active, "mService");
+                if (sessionService != null) {
+                    return true;
+                }
+            }
+            return active == null && service != null;
+        }
+    }
+
+    private static boolean isVoiceInteractionServiceBound(Object serviceStub) {
+        synchronized (serviceStub) {
+            Object current = getField(serviceStub, "mImpl");
+            if (current == null) return false;
+            Object currentActive = getField(current, "mActiveSession");
+            Object currentService = getField(current, "mService");
+            return currentActive == null && currentService != null;
         }
     }
 
@@ -346,14 +591,16 @@ public final class Api102PowerKeyHook {
                         public Object intercept(Chain chain) throws Throwable {
                             Object result = chain.proceed();
                             try {
-                                writeAllSettings(module);
+                                if (ModuleConfig.isPowerKeyEnabled(module)) {
+                                    writeAllSettings(module);
+                                }
                             } catch (Throwable t) {
                                 log(module, "writeAllSettings after startOtherServices failed: " + t);
                             }
                             return result;
                         }
                     });
-                    sHandles.add(h);
+                    sSystemHandles.add(h);
                 }
             }
         } catch (Throwable t) {
@@ -379,11 +626,79 @@ public final class Api102PowerKeyHook {
     }
 
     /**
-     * 拦截 MIUI 开机时把 voice_interaction_service / assistant 写回小爱的重写。
-     * 只要发现目标 key 是这两条、且新值指向小爱（voiceassist / xiaomi.voiceassistant），
-     * 就把值改回 Google，防止助手设置被系统还原。
+     * Guards assistant settings at BOTH SettingsProvider (server-side, covers all apps/MIUI services)
+     * and Settings$Secure.putStringForUser (client-side inside system_server).
      */
     private static void hookSettingsRewriteBlock(XposedModule module) {
+        // 1. Server-side SettingsProvider hooks (intercepts cross-process rewrites from MIUI/XiaoAi)
+        try {
+            Class<?> provider = Class.forName(SETTINGS_PROVIDER, false, sSystemServerClassLoader);
+            for (Method m : provider.getDeclaredMethods()) {
+                String methodName = m.getName();
+                Class<?>[] pts = m.getParameterTypes();
+                if ("mutateSecureSetting".equals(methodName)
+                        && pts.length >= 2 && pts[0] == String.class && pts[1] == String.class) {
+                    m.setAccessible(true);
+                    HookHandle h = module.hook(m).intercept(new Hooker() {
+                        @Override
+                        public Object intercept(Chain chain) throws Throwable {
+                            try {
+                                if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                                    return chain.proceed();
+                                }
+                                Object[] args = chain.getArgs().toArray();
+                                if (args.length >= 2
+                                        && args[0] instanceof String && args[1] instanceof String) {
+                                    String key = (String) args[0];
+                                    String val = (String) args[1];
+                                    String replacement = HookPolicy.rewriteProtectedSecureSetting(key, val);
+                                    if (replacement != null) {
+                                        args[1] = replacement;
+                                        log(module, "SettingsProvider rewrote " + key + "=" + val + " -> Google");
+                                        return chain.proceed(args);
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                log(module, "SettingsProvider mutateSecureSetting hook error: " + t);
+                            }
+                            return chain.proceed();
+                        }
+                    });
+                    sSystemHandles.add(h);
+                } else if ("mutateGlobalSetting".equals(methodName)
+                        && pts.length >= 2 && pts[0] == String.class && pts[1] == String.class) {
+                    m.setAccessible(true);
+                    HookHandle h = module.hook(m).intercept(new Hooker() {
+                        @Override
+                        public Object intercept(Chain chain) throws Throwable {
+                            try {
+                                if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                                    return chain.proceed();
+                                }
+                                Object[] args = chain.getArgs().toArray();
+                                if (args.length >= 2
+                                        && Constants.GLOBAL_POWER_LONG_PRESS.equals(args[0])
+                                        && args[1] instanceof String
+                                        && !String.valueOf(Constants.LONG_PRESS_POWER_ASSIST).equals(args[1])) {
+                                    log(module, "SettingsProvider rewrote power_button_long_press="
+                                            + args[1] + " -> " + Constants.LONG_PRESS_POWER_ASSIST);
+                                    args[1] = String.valueOf(Constants.LONG_PRESS_POWER_ASSIST);
+                                    return chain.proceed(args);
+                                }
+                            } catch (Throwable t) {
+                                log(module, "SettingsProvider mutateGlobalSetting hook error: " + t);
+                            }
+                            return chain.proceed();
+                        }
+                    });
+                    sSystemHandles.add(h);
+                }
+            }
+        } catch (Throwable t) {
+            log(module, "SettingsProvider hook failed (falling back to Settings$Secure): " + t);
+        }
+
+        // 2. Client-side Settings$Secure.putStringForUser guard inside system_server
         try {
             Class<?> secure = Class.forName(
                     "android.provider.Settings$Secure", false, sSystemServerClassLoader);
@@ -396,18 +711,19 @@ public final class Api102PowerKeyHook {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
                         try {
+                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                                return chain.proceed();
+                            }
                             Object[] args = chain.getArgs().toArray();
-                            if (args == null || args.length < 3) return chain.proceed();
-                            if (!(args[1] instanceof String) || !(args[2] instanceof String)) {
+                            if (args.length < 3
+                                    || !(args[1] instanceof String) || !(args[2] instanceof String)) {
                                 return chain.proceed();
                             }
                             String key = (String) args[1];
                             String val = (String) args[2];
-                            if (!isAssistantServiceKey(key)) return chain.proceed();
-                            boolean wantsXiaoAi = val.contains("voiceassist")
-                                    || val.contains("xiaomi.voiceassistant");
-                            if (!wantsXiaoAi) return chain.proceed();
-                            args[2] = Constants.GSB_ASSIST_SERVICE;
+                            String replacement = HookPolicy.rewriteProtectedSecureSetting(key, val);
+                            if (replacement == null) return chain.proceed();
+                            args[2] = replacement;
                             log(module, "rewrote " + key + "=" + val + " -> Google");
                             return chain.proceed(args);
                         } catch (Throwable t) {
@@ -416,28 +732,20 @@ public final class Api102PowerKeyHook {
                         }
                     }
                 });
-                sHandles.add(h);
+                sSystemHandles.add(h);
             }
         } catch (Throwable t) {
             log(module, "hookSettingsRewriteBlock failed: " + t);
         }
     }
 
-    private static boolean isAssistantServiceKey(String key) {
-        return Constants.SECURE_VOICE_INTERACT.equals(key)
-                || Constants.SECURE_ASSISTANT.equals(key);
-    }
-
     /**
-     * 在 com.miui.voiceassist 进程内安装：禁止小爱把 power_wakeup 重新置位，
-     * 避免它抢占"电源键唤醒"。SharedPreferencesImpl 是 framework 类，这里用一个
-     * 目标进程的 classLoader 解析到同一份 boot classloader 里的实现。
-     * 通过 onPackageLoaded 在 target 包加载时调用。
+     * Installed in com.miui.voiceassist: keeps XiaoAi from re-enabling power_wakeup.
      */
     public static synchronized void installXiaoAiHooks(XposedModule module, ClassLoader cl) {
+        unhookAll(sXiaoAiHandles);
         try {
             if (cl == null) return;
-            // EditorImpl.putBoolean(String, boolean): 写 power_wakeup 时强制 false
             Class<?> editor = Class.forName(
                     "android.app.SharedPreferencesImpl$EditorImpl", false, cl);
             for (Method m : editor.getDeclaredMethods()) {
@@ -449,6 +757,9 @@ public final class Api102PowerKeyHook {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
                         try {
+                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                                return chain.proceed();
+                            }
                             Object[] args = chain.getArgs().toArray();
                             if (args.length >= 2 && args[0] instanceof String
                                     && HookPolicy.isPowerWakeupKey((String) args[0])) {
@@ -461,10 +772,9 @@ public final class Api102PowerKeyHook {
                         return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sXiaoAiHandles.add(h);
                 break;
             }
-            // SharedPreferencesImpl.getBoolean(String, boolean): 读 power_wakeup 时强制 false
             Class<?> prefs = Class.forName(
                     "android.app.SharedPreferencesImpl", false, cl);
             for (Method m : prefs.getDeclaredMethods()) {
@@ -476,6 +786,9 @@ public final class Api102PowerKeyHook {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
                         try {
+                            if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                                return chain.proceed();
+                            }
                             Object arg0 = chain.getArg(0);
                             if (arg0 instanceof String
                                     && HookPolicy.isPowerWakeupKey((String) arg0)) {
@@ -487,7 +800,7 @@ public final class Api102PowerKeyHook {
                         return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sXiaoAiHandles.add(h);
                 break;
             }
         } catch (Throwable t) {
@@ -512,6 +825,12 @@ public final class Api102PowerKeyHook {
                 @Override
                 public Object intercept(Chain chain) throws Throwable {
                     try {
+                        if (!ModuleConfig.isPowerKeyEnabled(module)) {
+                            return chain.proceed();
+                        }
+                        if (consumeTimerFired()) {
+                            return skipResult(m);
+                        }
                         Object thisObj = chain.getThisObject();
                         if (thisObj == null) {
                             return chain.proceed();
@@ -526,7 +845,7 @@ public final class Api102PowerKeyHook {
                     return chain.proceed();
                 }
             });
-            sHandles.add(h);
+            sSystemHandles.add(h);
         } catch (Throwable t) {
             log(module, "hookOne failed " + desc + ": " + t);
         }
@@ -540,52 +859,96 @@ public final class Api102PowerKeyHook {
         return null;
     }
 
-    private static boolean sendAssist(XposedModule module, Context ctx) {
+    private static boolean sendAssist(final XposedModule module, final Context ctx) {
         ensureGoogleVis(module, ctx);
 
-        // 快速路径：Google 已由 keep-alive 保活，不再每次 hide/startService。
-        // 不打开 Google App。让系统准备 VoiceInteractionSession，
-        // 然后把已有的 FlotyActivity 带到前台。
         if (showSessionForActiveService(module)) {
-            if (startFloatyActivity(module, ctx)) {
-                log(module, "Gemini overlay launched");
-                vibrate(ctx);
-                return true;
-            }
-            // showSession 已返回 true 时按成功处理，避免 fallback 打开 Google App。
+            scheduleFloatyActivityLaunch(module, ctx);
             log(module, "Gemini overlay launched");
-            vibrate(ctx);
+            vibrate(module, ctx);
             return true;
         }
         log(module, "overlay launch failed; fallback to original");
         return false;
     }
 
-    private static void vibrate(Context ctx) {
-        if (sVibrated) return;
-        sVibrated = true;
+    /**
+     * Post FloatyActivity slightly after showSessionForActiveService so VoiceInteractionSession
+     * has time to snapshot the top activity before the overlay activity covers it.
+     */
+    private static void scheduleFloatyActivityLaunch(final XposedModule module, final Context ctx) {
+        Handler worker;
+        synchronized (POWER_LOCK) {
+            worker = ensurePowerWorkerHandlerLocked();
+        }
+        worker.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                startFloatyActivity(module, ctx);
+            }
+        }, FLOATY_LAUNCH_DELAY_MS);
+    }
+
+    // Executes inside system_server using system_server's own Context (which holds VIBRATE).
+    @SuppressLint("MissingPermission")
+    @SuppressWarnings("deprecation")
+    private static void vibrate(XposedModule module, Context ctx) {
+        if (!ModuleConfig.isHapticEnabled(module)) {
+            return;
+        }
+        synchronized (POWER_LOCK) {
+            if (sVibrated) return;
+            sVibrated = true;
+        }
         try {
-            Object vibrator = ctx.getSystemService(Context.VIBRATOR_SERVICE);
-            if (vibrator instanceof android.os.Vibrator) {
-                ((android.os.Vibrator) vibrator).vibrate(
-                        android.os.VibrationEffect.createPredefined(
-                                android.os.VibrationEffect.EFFECT_CLICK));
+            Vibrator vibrator = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = ctx.getSystemService(VibratorManager.class);
+                if (vm != null) {
+                    vibrator = vm.getDefaultVibrator();
+                }
+            } else {
+                Object svc = ctx.getSystemService(Context.VIBRATOR_SERVICE);
+                if (svc instanceof Vibrator) {
+                    vibrator = (Vibrator) svc;
+                }
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK));
             }
         } catch (Throwable ignored) {
         }
     }
 
-    // 有意使用原始 flag 组合把 FlotyActivity 带到前台（system_server 环境，真机验证过）。
-    @SuppressLint("WrongConstant")
     private static boolean startFloatyActivity(XposedModule module, Context ctx) {
+        long token = Binder.clearCallingIdentity();
         try {
             Intent intent = new Intent();
             intent.setComponent(ComponentName.unflattenFromString(FLOATY_ACTIVITY));
-            intent.addFlags(0x14058000); // NEW_TASK | CLEAR_TASK etc.
+            intent.addFlags(FLOATY_ACTIVITY_FLAGS);
+            if (startActivityForCurrentUser(ctx, intent)) {
+                return true;
+            }
             ctx.startActivity(intent);
             return true;
         } catch (Throwable t) {
             log(module, "startFloatyActivity failed: " + t);
+            return false;
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    private static boolean startActivityForCurrentUser(Context ctx, Intent intent) {
+        try {
+            Field currentField = UserHandle.class.getDeclaredField("CURRENT");
+            currentField.setAccessible(true);
+            UserHandle currentUser = (UserHandle) currentField.get(null);
+            Method startAsUser = ctx.getClass().getMethod(
+                    "startActivityAsUser", Intent.class, UserHandle.class);
+            startAsUser.invoke(ctx, intent, currentUser);
+            return true;
+        } catch (Throwable ignored) {
             return false;
         }
     }
@@ -629,8 +992,7 @@ public final class Api102PowerKeyHook {
             m.setAccessible(true);
             Object[] args = buildShowSessionArgs(m.getParameterTypes());
             Object result = m.invoke(svc, args);
-            if (result instanceof Boolean && !((Boolean) result)) return false;
-            return true;
+            return !(result instanceof Boolean) || (Boolean) result;
         } catch (Throwable t) {
             log(module, "showSessionForActiveService failed: " + t);
             return false;
@@ -641,14 +1003,16 @@ public final class Api102PowerKeyHook {
         boolean hasBundle = false;
         boolean hasFlags = false;
         for (Class<?> pt : pts) {
-            if (pt == android.os.Bundle.class) {
+            if (pt == Bundle.class) {
                 hasBundle = true;
             } else if (pt == int.class || pt == Integer.class) {
                 hasFlags = true;
-            } else if (pt == String.class) {
-            } else if (pt == boolean.class || pt == Boolean.class) {
-            } else if (pt == android.os.IBinder.class) {
-            } else if (pt.isInterface() && pt.getSimpleName().endsWith("Callback")) {
+            } else if (pt == String.class
+                    || pt == boolean.class
+                    || pt == Boolean.class
+                    || pt == IBinder.class
+                    || (pt.isInterface() && pt.getSimpleName().endsWith("Callback"))) {
+                // accepted optional parameter
             } else {
                 return false;
             }
@@ -660,7 +1024,7 @@ public final class Api102PowerKeyHook {
         Object[] args = new Object[pts.length];
         for (int i = 0; i < pts.length; i++) {
             Class<?> pt = pts[i];
-            if (pt == android.os.Bundle.class) {
+            if (pt == Bundle.class) {
                 args[i] = assistArgs();
             } else if (pt == int.class || pt == Integer.class) {
                 args[i] = SHOW_POWER_ASSIST_WITH_SCREENSHOT;
@@ -673,8 +1037,8 @@ public final class Api102PowerKeyHook {
         return args;
     }
 
-    private static android.os.Bundle assistArgs() {
-        android.os.Bundle args = new android.os.Bundle();
+    private static Bundle assistArgs() {
+        Bundle args = new Bundle();
         args.putInt("invocation_type", 7);
         args.putString("invocation_source", "POWER_LONG_PRESS");
         args.putBoolean("request_assist_structure", true);
@@ -683,26 +1047,34 @@ public final class Api102PowerKeyHook {
     }
 
     private static Object getVoiceInteractionService() throws Exception {
-        Object binder = ServiceManagerGet("voiceinteraction");
+        Object binder = serviceManagerGet("voiceinteraction");
         if (binder == null) return null;
         Class<?> stub = Class.forName("com.android.internal.app.IVoiceInteractionManagerService$Stub");
-        return stub.getMethod("asInterface", android.os.IBinder.class).invoke(null, binder);
+        return stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
     }
 
-    private static Object ServiceManagerGet(String name) throws Exception {
+    private static Object serviceManagerGet(String name) throws Exception {
         Class<?> sm = Class.forName("android.os.ServiceManager");
         return sm.getMethod("getService", String.class).invoke(null, name);
     }
 
+    private static void unhookAll(List<HookHandle> handles) {
+        for (HookHandle h : handles) {
+            try {
+                h.unhook();
+            } catch (Throwable ignored) {
+            }
+        }
+        handles.clear();
+    }
+
     private static Method findMethod(Class<?> clazz, String name, Class<?>... pts) {
         try {
-            Method m = clazz.getMethod(name, pts);
-            if (m != null) return m;
+            return clazz.getMethod(name, pts);
         } catch (Throwable ignored) {
         }
         try {
-            Method m = clazz.getDeclaredMethod(name, pts);
-            if (m != null) return m;
+            return clazz.getDeclaredMethod(name, pts);
         } catch (Throwable ignored) {
         }
         return null;
@@ -720,6 +1092,26 @@ public final class Api102PowerKeyHook {
             }
         }
         return null;
+    }
+
+    private static void setField(Object owner, String name, Object value) {
+        Class<?> c = owner.getClass();
+        while (c != null) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                f.set(owner, value);
+                return;
+            } catch (Throwable ignored) {
+                c = c.getSuperclass();
+            }
+        }
+    }
+
+    private static void logVerbose(XposedModule module, String msg) {
+        if (ModuleConfig.isVerboseLogging(module)) {
+            log(module, msg);
+        }
     }
 
     private static void log(XposedModule module, String msg) {

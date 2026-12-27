@@ -1,63 +1,69 @@
 package io.github.fulu2778.geminimi.hooks;
 
+import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Binder;
 import android.os.IBinder;
+import android.os.SystemClock;
+import android.util.Log;
+
+import io.github.fulu2778.geminimi.Constants;
+import io.github.fulu2778.geminimi.ModuleConfig;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import io.github.libxposed.api.XposedInterface.Chain;
-import io.github.libxposed.api.XposedInterface.Hooker;
 import io.github.libxposed.api.XposedInterface.HookHandle;
+import io.github.libxposed.api.XposedInterface.Hooker;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * Android 15+「圈定即搜」(Circle to Search / Contextual Search)，最小实现。
+ * Android 15+ Circle to Search (Contextual Search) bridge for HyperOS 4.
  *
- * 工作链路（都是实测跑通的）：
- *  小爱进程: 桌面把「长按小白条」显式路由成 ACTION_ASSIST → com.xiaomi.voiceassistant.VoiceService；
- *           我们 hook VoiceService.onStartCommand，抓到该手势时改调 startContextualSearch(1)。
- *  system_server: 接管 ContextualSearchManagerService.startContextualSearch，对到达的调用
- *           清调用身份 + BYPASS（provider 指向 Google），让真正的 CS 会话跑起来；
- *           另让系统认为设备支持 CS（deviceHasConfigString）。
- *  Google 进程: 伪装 Build.MANUFACTURER 等为 Pixel 9 Pro，使 Google 渲染圈定即搜 UI。
- *
- * 不依赖 com.miui.home 注入（该 ROM 上模块进不去桌面），也绝不碰电源键 Gemini Overlay 逻辑。
+ * - XiaoAi process: intercepts white-bar ACTION_ASSIST on VoiceService.onStartCommand and
+ *   redirects to IContextualSearchManager.startContextualSearch(1).
+ * - system_server: enables CS service via deviceHasConfigString, authorizes allowlisted callers
+ *   on ContextualSearchManagerStub.startContextualSearch*, and resolves provider to Google.
+ * - Google App process: spoofs Build fields and ro.product/ro.build SystemProperties.
  */
 public final class CircleToSearchHooker {
 
     private CircleToSearchHooker() {}
 
-    private static final String CS_PACKAGE = "com.google.android.googlequicksearchbox";
-    private static final List<HookHandle> sHandles = new ArrayList<>();
-    private static final ThreadLocal<Boolean> BYPASS = new ThreadLocal<>();
-    private static volatile ClassLoader sSystemServerClassLoader;
+    private static final long REDIRECT_DEBOUNCE_MS = 1000L;
 
-    // 去抖：桌面一次小白条手势会连发两次 startService，只放行第一次，避免 CS 被调两遍。
+    private static final List<HookHandle> sSystemHandles = new ArrayList<>();
+    private static final List<HookHandle> sXiaoAiHandles = new ArrayList<>();
+    private static final List<HookHandle> sGoogleHandles = new ArrayList<>();
+    private static final ThreadLocal<Boolean> BYPASS = new ThreadLocal<>();
+
+    private static volatile ClassLoader sSystemServerClassLoader;
     private static volatile long sLastRedirectMs;
 
     // ---- system_server ----
 
     public static synchronized void installSystemServer(XposedModule module, ClassLoader cl) {
-        for (HookHandle h : sHandles) {
-            try { h.unhook(); } catch (Throwable ignored) {}
-        }
-        sHandles.clear();
+        unhookAll(sSystemHandles);
         if (cl != null) sSystemServerClassLoader = cl;
         if (sSystemServerClassLoader == null) return;
         try {
             hookDeviceHasConfigString(module);
             hookContextualSearchManager(module);
             hookNativeLauncherTrigger(module);
-            log(module, "CS system-server installed handles=" + sHandles.size());
+            log(module, "CS system-server installed handles=" + sSystemHandles.size());
         } catch (Throwable t) {
             log(module, "CS installSystemServer failed: " + t);
         }
     }
 
-    /** SystemServer.deviceHasConfigString(Context, int) -> true（用于 CS 包名），让系统认为设备支持 CS。 */
+    /** SystemServer.deviceHasConfigString(Context, int) -> true for CS package config. */
     private static void hookDeviceHasConfigString(XposedModule module) {
         try {
             Class<?> rString = Class.forName(
@@ -69,23 +75,26 @@ public final class CircleToSearchHooker {
             for (Method m : ss.getDeclaredMethods()) {
                 if (!"deviceHasConfigString".equals(m.getName())) continue;
                 m.setAccessible(true);
-                final Method target = m;
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
                         Object arg1 = chain.getArg(1);
-                        return (arg1 instanceof Integer && (Integer) arg1 == pkgResId)
-                                ? Boolean.TRUE : chain.proceed();
+                        if (arg1 instanceof Integer
+                                && (Integer) arg1 == pkgResId
+                                && ModuleConfig.isCircleToSearchEnabled(module)) {
+                            return Boolean.TRUE;
+                        }
+                        return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sSystemHandles.add(h);
             }
         } catch (Throwable t) {
             log(module, "deviceHasConfigString hook failed: " + t);
         }
     }
 
-    /** 权限与 provider：enforcePermission 绕过 + getContextualSearchPackageName -> Google（仅在 BYPASS 时）。 */
+    /** Permission bypass (scoped to authorized BYPASS calls) + Google CS provider fallback. */
     private static void hookContextualSearchManager(XposedModule module) {
         try {
             Class<?> csms = Class.forName(
@@ -104,11 +113,20 @@ public final class CircleToSearchHooker {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
-                        if (BYPASS.get() != Boolean.TRUE) return chain.proceed();
-                        return wantPkg ? CS_PACKAGE : null;
+                        if (BYPASS.get() == Boolean.TRUE) {
+                            return wantPkg ? Constants.GSB_PKG : null;
+                        }
+                        if (wantPkg && ModuleConfig.isCircleToSearchEnabled(module)) {
+                            Object original = chain.proceed();
+                            if (original instanceof String && !((String) original).isEmpty()) {
+                                return original;
+                            }
+                            return Constants.GSB_PKG;
+                        }
+                        return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sSystemHandles.add(h);
             }
         } catch (Throwable t) {
             log(module, "ContextualSearchManager hook failed: " + t);
@@ -116,15 +134,14 @@ public final class CircleToSearchHooker {
     }
 
     /**
-     * 接管 startContextualSearch：该 ROM 在方法内部内联做权限检查（调用方桌面/小爱均无权限）。
-     * 任何到达的调用都：套 BYPASS(provider 指向 Google) + 清调用身份(以 system 身份 proceed) 放行。
+     * Bridges startContextualSearch* ONLY for allowlisted callers (system / XiaoAi / MIUI Home /
+     * SystemUI / Google App). Unauthorized third-party callers fall through to native permission checks.
      */
     private static void hookNativeLauncherTrigger(XposedModule module) {
         try {
             Class<?> stub = Class.forName(
                     "com.android.server.contextualsearch.ContextualSearchManagerService"
                             + "$ContextualSearchManagerStub", false, sSystemServerClassLoader);
-            int hooked = 0;
             for (Method m : stub.getDeclaredMethods()) {
                 String name = m.getName();
                 if (!"startContextualSearch".equals(name)
@@ -134,47 +151,151 @@ public final class CircleToSearchHooker {
                 HookHandle h = module.hook(m).intercept(new Hooker() {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
-                        log(module, "startContextualSearch bridged (callerUid="
-                                + android.os.Binder.getCallingUid() + ")");
+                        if (!ModuleConfig.isCircleToSearchEnabled(module)) {
+                            return chain.proceed();
+                        }
+                        int callingUid = Binder.getCallingUid();
+                        String[] callerPackages = resolvePackagesForUid(chain.getThisObject(), callingUid);
+                        if (!HookPolicy.isAllowedContextualSearchCaller(callingUid, callerPackages)) {
+                            log(module, "Rejected unauthorized startContextualSearch from uid=" + callingUid);
+                            return chain.proceed();
+                        }
+                        log(module, "startContextualSearch bridged (callerUid=" + callingUid + ")");
                         return withPermissionBypass(() -> {
-                            long token = android.os.Binder.clearCallingIdentity();
+                            long token = Binder.clearCallingIdentity();
                             try {
                                 return chain.proceed();
                             } finally {
-                                android.os.Binder.restoreCallingIdentity(token);
+                                Binder.restoreCallingIdentity(token);
                             }
                         });
                     }
                 });
-                sHandles.add(h);
-                hooked++;
+                sSystemHandles.add(h);
             }
         } catch (Throwable t) {
             log(module, "native launcher trigger hook failed: " + t);
         }
     }
 
-    // ---- Google 进程 ----
-
-    /** 伪装成 Pixel 9 Pro，使 Google 认可并渲染圈定即搜。 */
-    public static void installGoogleDeviceSpoof(XposedModule module, ClassLoader cl) {
+    private static String[] resolvePackagesForUid(Object stubObj, int uid) {
+        Context ctx = resolveServiceContext(stubObj);
+        if (ctx == null) return null;
+        long token = Binder.clearCallingIdentity();
         try {
-            if (cl == null) return;
+            PackageManager pm = ctx.getPackageManager();
+            return pm != null ? pm.getPackagesForUid(uid) : null;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    private static Context resolveServiceContext(Object stubObj) {
+        if (stubObj != null) {
+            try {
+                Field outer = stubObj.getClass().getDeclaredField("this$0");
+                outer.setAccessible(true);
+                Object service = outer.get(stubObj);
+                if (service != null) {
+                    Method getContext = service.getClass().getMethod("getContext");
+                    Object ctx = getContext.invoke(service);
+                    if (ctx instanceof Context) {
+                        return (Context) ctx;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("currentActivityThread").invoke(null);
+            Object ctx = thread.getClass().getMethod("getSystemContext").invoke(thread);
+            if (ctx instanceof Context) {
+                return (Context) ctx;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    // ---- Google App process ----
+
+    /** Spoofs Build fields and ro.product/ro.build SystemProperties so Google enables CS UI. */
+    public static synchronized void installGoogleDeviceSpoof(XposedModule module, ClassLoader cl) {
+        unhookAll(sGoogleHandles);
+        if (cl == null) return;
+        if (!ModuleConfig.isCircleToSearchEnabled(module) || !ModuleConfig.isSpoofEnabled(module)) {
+            log(module, "CS device spoof disabled by config");
+            return;
+        }
+        try {
+            final ModuleConfig.DeviceProfile profile = ModuleConfig.getSpoofProfile(module);
             Class<?> build = Class.forName("android.os.Build", false, cl);
-            setStaticField(build, "MANUFACTURER", "Google");
-            setStaticField(build, "BRAND", "google");
-            setStaticField(build, "MODEL", "Pixel 9 Pro");
-            setStaticField(build, "DEVICE", "caiman");
-            log(module, "CS device spoof applied");
+            int applied = 0;
+            if (setStaticField(build, "MANUFACTURER", profile.manufacturer)) applied++;
+            if (setStaticField(build, "BRAND", profile.brand)) applied++;
+            if (setStaticField(build, "MODEL", profile.model)) applied++;
+            if (setStaticField(build, "DEVICE", profile.device)) applied++;
+            if (setStaticField(build, "PRODUCT", profile.product)) applied++;
+            if (setStaticField(build, "HARDWARE", profile.hardware)) applied++;
+            if (setStaticField(build, "FINGERPRINT", profile.fingerprint)) applied++;
+
+            int sysPropHooks = hookSystemProperties(module, cl, profile);
+            if (applied > 0 || sysPropHooks > 0) {
+                log(module, "CS device spoof applied profile=" + profile.id
+                        + " buildFields=" + applied + "/7 sysPropHooks=" + sysPropHooks);
+            } else {
+                log(module, "CS device spoof FAILED: no Build fields or SystemProperties hooked");
+            }
         } catch (Throwable t) {
             log(module, "CS device spoof failed: " + t);
         }
     }
 
-    // ---- 小爱进程 ----
+    private static int hookSystemProperties(
+            final XposedModule module, ClassLoader cl, final ModuleConfig.DeviceProfile profile) {
+        int hooked = 0;
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties", false, cl);
+            for (Method m : sp.getDeclaredMethods()) {
+                if (!"get".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                boolean isGet1 = pts.length == 1 && pts[0] == String.class;
+                boolean isGet2 = pts.length == 2 && pts[0] == String.class && pts[1] == String.class;
+                if (!isGet1 && !isGet2) continue;
+                m.setAccessible(true);
+                HookHandle h = module.hook(m).intercept(new Hooker() {
+                    @Override
+                    public Object intercept(Chain chain) throws Throwable {
+                        try {
+                            Object arg0 = chain.getArg(0);
+                            if (arg0 instanceof String) {
+                                String spoofed = HookPolicy.resolveSpoofProperty((String) arg0, profile);
+                                if (spoofed != null) {
+                                    return spoofed;
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return chain.proceed();
+                    }
+                });
+                sGoogleHandles.add(h);
+                hooked++;
+            }
+        } catch (Throwable t) {
+            log(module, "SystemProperties spoof hook failed: " + t);
+        }
+        return hooked;
+    }
 
-    /** 小白条被路由到小爱 VoiceService 时改走圈定即搜。 */
+    // ---- XiaoAi process ----
+
+    /** Redirects white-bar ACTION_ASSIST routed to VoiceService into Circle to Search. */
     public static synchronized void installXiaoAiVoiceRedirect(XposedModule module, ClassLoader cl) {
+        unhookAll(sXiaoAiHandles);
         if (cl == null) return;
         try {
             Class<?> vs = Class.forName("com.xiaomi.voiceassistant.VoiceService", false, cl);
@@ -186,16 +307,22 @@ public final class CircleToSearchHooker {
                     @Override
                     public Object intercept(Chain chain) throws Throwable {
                         try {
+                            if (!ModuleConfig.isCircleToSearchEnabled(module)) {
+                                return chain.proceed();
+                            }
                             Object arg0 = chain.getArg(0);
                             if (arg0 instanceof Intent
                                     && Intent.ACTION_ASSIST.equals(((Intent) arg0).getAction())) {
-                                long now = android.os.SystemClock.elapsedRealtime();
-                                if (now - sLastRedirectMs < 1000) return null; // 去抖
-                                sLastRedirectMs = now;
+                                long now = SystemClock.elapsedRealtime();
+                                if (now - sLastRedirectMs < REDIRECT_DEBOUNCE_MS) {
+                                    return Service.START_NOT_STICKY;
+                                }
                                 log(module, "white-bar ACTION_ASSIST -> Circle to Search");
-                                triggerContextualSearch(module, 1);
-                                // 不调用 super，跳过小爱语音 UI。
-                                return Integer.valueOf(android.app.Service.START_NOT_STICKY);
+                                if (triggerContextualSearch(module, 1)) {
+                                    sLastRedirectMs = now;
+                                    return Service.START_NOT_STICKY;
+                                }
+                                log(module, "CS trigger failed; falling back to original VoiceService");
                             }
                         } catch (Throwable t) {
                             log(module, "voice redirect err: " + t);
@@ -203,7 +330,7 @@ public final class CircleToSearchHooker {
                         return chain.proceed();
                     }
                 });
-                sHandles.add(h);
+                sXiaoAiHandles.add(h);
                 log(module, "VoiceService.onStartCommand hooked");
                 return;
             }
@@ -213,11 +340,11 @@ public final class CircleToSearchHooker {
         }
     }
 
-    // ---- CS 调用 ----
+    // ---- CS invocation ----
 
     private static boolean triggerContextualSearch(XposedModule module, int entryPoint) {
         try {
-            IBinder cs = (IBinder) ServiceManagerGet("contextual_search");
+            IBinder cs = (IBinder) serviceManagerGet("contextual_search");
             if (cs == null) return false;
             Class<?> stub = Class.forName(
                     "android.app.contextualsearch.IContextualSearchManager$Stub");
@@ -243,7 +370,7 @@ public final class CircleToSearchHooker {
         }
     }
 
-    private static Object ServiceManagerGet(String name) throws Exception {
+    private static Object serviceManagerGet(String name) throws Exception {
         Class<?> sm = Class.forName("android.os.ServiceManager");
         return sm.getMethod("getService", String.class).invoke(null, name);
     }
@@ -260,25 +387,40 @@ public final class CircleToSearchHooker {
         }
     }
 
-    private static void setStaticField(Class<?> clazz, String name, Object value) {
+    private static boolean setStaticField(Class<?> clazz, String name, Object value) {
         try {
             Field f = clazz.getDeclaredField(name);
             f.setAccessible(true);
             try {
                 Field accessFlags = Field.class.getDeclaredField("accessFlags");
                 accessFlags.setAccessible(true);
-                accessFlags.setInt(f, f.getModifiers() & ~java.lang.reflect.Modifier.FINAL);
+                accessFlags.setInt(f, f.getModifiers() & ~Modifier.FINAL);
             } catch (Throwable ignored) {
             }
             f.set(null, value);
+            return Objects.equals(value, f.get(null));
         } catch (Throwable ignored) {
+            return false;
         }
+    }
+
+    private static void unhookAll(List<HookHandle> handles) {
+        for (HookHandle h : handles) {
+            try {
+                h.unhook();
+            } catch (Throwable ignored) {
+            }
+        }
+        handles.clear();
     }
 
     private static void log(XposedModule module, String msg) {
         try {
-            if (module != null) module.log(android.util.Log.INFO, "[GeminiMi]", msg);
-            else android.util.Log.i("[GeminiMi]", msg);
+            if (module != null) {
+                module.log(Log.INFO, Constants.TAG, msg);
+            } else {
+                Log.i(Constants.TAG, msg);
+            }
         } catch (Throwable ignored) {
         }
     }
