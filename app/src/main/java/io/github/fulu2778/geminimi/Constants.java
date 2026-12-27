@@ -9,6 +9,7 @@ public final class Constants {
     public static final String XIAOAI_PKG   = "com.miui.voiceassist";
     public static final String MIUI_HOME_PKG = "com.miui.home";
     public static final String SYSTEMUI_PKG = "com.android.systemui";
+    public static final String SETTINGS_PROVIDER_PKG = "com.android.providers.settings";
     public static final String SYSTEM       = "android";
     public static final String GSB_PKG      = "com.google.android.googlequicksearchbox";
 

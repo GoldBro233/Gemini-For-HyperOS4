@@ -65,10 +65,12 @@ public final class Api102PowerKeyHook {
                     | Intent.FLAG_ACTIVITY_CLEAR_TASK;
 
     private static final long FLOATY_LAUNCH_DELAY_MS = 60L;
+    private static final long SEND_ASSIST_DEBOUNCE_MS = 800L;
     private static final long VIS_RESET_TIMEOUT_MS = 800L;
     private static final long VIS_RESET_POLL_MS = 25L;
 
     private static final List<HookHandle> sSystemHandles = new ArrayList<>();
+    private static final List<HookHandle> sSettingsProviderHandles = new ArrayList<>();
     private static final List<HookHandle> sXiaoAiHandles = new ArrayList<>();
     private static final Object POWER_LOCK = new Object();
 
@@ -81,6 +83,7 @@ public final class Api102PowerKeyHook {
     private static boolean sTimerFired;
     private static boolean sPowerKeyConsumedByGemini;
     private static boolean sVibrated;
+    private static long sLastAssistLaunchMs;
     private static long sPressGeneration;
     private static Object sPwmObject;
     private static Runnable sPowerTimer;
@@ -629,13 +632,15 @@ public final class Api102PowerKeyHook {
     }
 
     /**
-     * Guards assistant settings at BOTH SettingsProvider (server-side, covers all apps/MIUI services)
-     * and Settings$Secure.putStringForUser (client-side inside system_server).
+     * Server-side SettingsProvider hooks installed when com.android.providers.settings is loaded
+     * into system_server's child ClassLoader. Intercepts cross-process rewrites from MIUI/XiaoAi.
      */
-    private static void hookSettingsRewriteBlock(XposedModule module) {
-        // 1. Server-side SettingsProvider hooks (intercepts cross-process rewrites from MIUI/XiaoAi)
+    public static synchronized void installSettingsProviderHooks(
+            XposedModule module, ClassLoader spClassLoader) {
+        unhookAll(sSettingsProviderHandles);
+        if (spClassLoader == null) return;
         try {
-            Class<?> provider = Class.forName(SETTINGS_PROVIDER, false, sSystemServerClassLoader);
+            Class<?> provider = Class.forName(SETTINGS_PROVIDER, false, spClassLoader);
             for (Method m : provider.getDeclaredMethods()) {
                 String methodName = m.getName();
                 Class<?>[] pts = m.getParameterTypes();
@@ -667,7 +672,7 @@ public final class Api102PowerKeyHook {
                             return modifiedArgs != null ? chain.proceed(modifiedArgs) : chain.proceed();
                         }
                     });
-                    sSystemHandles.add(h);
+                    sSettingsProviderHandles.add(h);
                 } else if ("mutateGlobalSetting".equals(methodName)
                         && pts.length >= 2 && pts[0] == String.class && pts[1] == String.class) {
                     m.setAccessible(true);
@@ -694,14 +699,21 @@ public final class Api102PowerKeyHook {
                             return modifiedArgs != null ? chain.proceed(modifiedArgs) : chain.proceed();
                         }
                     });
-                    sSystemHandles.add(h);
+                    sSettingsProviderHandles.add(h);
                 }
             }
+            if (!sSettingsProviderHandles.isEmpty()) {
+                log(module, "SettingsProvider guard installed handles=" + sSettingsProviderHandles.size());
+            }
         } catch (Throwable t) {
-            log(module, "SettingsProvider hook failed (falling back to Settings$Secure): " + t);
+            log(module, "SettingsProvider hook failed: " + t);
         }
+    }
 
-        // 2. Client-side Settings$Secure.putStringForUser guard inside system_server
+    /**
+     * Client-side Settings$Secure.putStringForUser guard inside system_server.
+     */
+    private static void hookSettingsRewriteBlock(XposedModule module) {
         try {
             Class<?> secure = Class.forName(
                     "android.provider.Settings$Secure", false, sSystemServerClassLoader);
@@ -861,6 +873,16 @@ public final class Api102PowerKeyHook {
     }
 
     private static boolean sendAssist(final XposedModule module, final Context ctx) {
+        long now = SystemClock.elapsedRealtime();
+        synchronized (POWER_LOCK) {
+            if (now - sLastAssistLaunchMs < SEND_ASSIST_DEBOUNCE_MS) {
+                logVerbose(module, "sendAssist debounced (" + (now - sLastAssistLaunchMs) + "ms)");
+                return true;
+            }
+            sLastAssistLaunchMs = now;
+            sTimerFired = true;
+        }
+
         ensureGoogleVis(module, ctx);
 
         if (showSessionForActiveService(module)) {
@@ -868,6 +890,12 @@ public final class Api102PowerKeyHook {
             log(module, "Gemini overlay launched");
             vibrate(module, ctx);
             return true;
+        }
+        synchronized (POWER_LOCK) {
+            // Allow immediate fallback retry if launch failed.
+            if (sLastAssistLaunchMs == now) {
+                sLastAssistLaunchMs = 0L;
+            }
         }
         log(module, "overlay launch failed; fallback to original");
         return false;

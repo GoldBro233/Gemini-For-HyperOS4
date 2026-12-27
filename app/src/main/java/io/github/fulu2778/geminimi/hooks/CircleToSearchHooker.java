@@ -391,6 +391,12 @@ public final class CircleToSearchHooker {
         try {
             Field f = clazz.getDeclaredField(name);
             f.setAccessible(true);
+            // Strategy 1: sun.misc.Unsafe bypasses static final and Android 17 hidden-API restrictions
+            // on Field.accessFlags.
+            if (putStaticFieldWithUnsafe(f, value)) {
+                return Objects.equals(value, f.get(null));
+            }
+            // Strategy 2: fallback to clearing Modifier.FINAL on older Android versions.
             try {
                 Field accessFlags = Field.class.getDeclaredField("accessFlags");
                 accessFlags.setAccessible(true);
@@ -399,6 +405,37 @@ public final class CircleToSearchHooker {
             }
             f.set(null, value);
             return Objects.equals(value, f.get(null));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean putStaticFieldWithUnsafe(Field field, Object value) {
+        try {
+            Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+            Field theUnsafeField = unsafeClass.getDeclaredField("theUnsafe");
+            theUnsafeField.setAccessible(true);
+            Object unsafe = theUnsafeField.get(null);
+            if (unsafe == null) return false;
+
+            Object base;
+            long offset;
+            try {
+                Method baseMethod = unsafeClass.getMethod("staticFieldBase", Field.class);
+                Method offsetMethod = unsafeClass.getMethod("staticFieldOffset", Field.class);
+                base = baseMethod.invoke(unsafe, field);
+                offset = (Long) offsetMethod.invoke(unsafe, field);
+            } catch (NoSuchMethodException artFallback) {
+                // Android ART stores static fields directly on the declaring Class<?> object
+                // and exposes objectFieldOffset(Field) on sun.misc.Unsafe.
+                Method objOffsetMethod = unsafeClass.getMethod("objectFieldOffset", Field.class);
+                base = field.getDeclaringClass();
+                offset = (Long) objOffsetMethod.invoke(unsafe, field);
+            }
+            Method putObject = unsafeClass.getMethod(
+                    "putObject", Object.class, long.class, Object.class);
+            putObject.invoke(unsafe, base, offset, value);
+            return true;
         } catch (Throwable ignored) {
             return false;
         }
