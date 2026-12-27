@@ -1,4 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Gemini For HyperOS4</string>
+    <string name="status_inactive">未连接到 LSPosed 服务。请在 LSPosed 中启用本模块并勾选作用域后重启。</string>
+    <string name="status_active">已连接 %1$s %2$s（API %3$d），远程配置实时同步中。</string>
+    <string name="status_prefs_error">无法打开 RemotePreferences：%1$s</string>
+    <string name="section_power_key">电源键 → Gemini Overlay</string>
+    <string name="pref_power_key_enabled">启用电源键长按唤起 Gemini</string>
+    <string name="pref_long_press_ms">长按触发延时</string>
+    <string name="pref_power_menu_delay_ms">原生电源菜单兜底延时</string>
+    <string name="pref_haptic_enabled">唤起时震动反馈</string>
+    <string name="section_circle_to_search">小白条 → Circle to Search</string>
+    <string name="pref_cs_enabled">启用小白条长按圈定即搜</string>
+    <string name="pref_spoof_enabled">在 Google App 中启用设备伪装</string>
+    <string name="pref_spoof_profile">伪装机型配置</string>
+    <string name="note_spoof_restart">修改伪装开关或机型配置后，重启 Google App 或热重载模块生效。</string>
+    <string name="section_diagnostics">诊断与维护</string>
+    <string name="pref_verbose_logging">启用详细调试日志</string>
+    <string name="action_reset_defaults">恢复默认配置</string>
+    <string name="toast_reset_done">已恢复默认配置</string>
+    <string name="value_ms">%1$d ms</string>
 </resources>
