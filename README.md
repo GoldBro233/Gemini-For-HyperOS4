@@ -14,6 +14,7 @@
 **电源键 → Gemini**
 
 - 长按电源键唤起 Gemini（默认 0.5 秒），继续按住打开电源菜单（默认 3 秒），两个时长都可调
+- Gemini 弹出后直接开始听，不用再点麦克风
 - 熄屏时不触发；锁屏时默认不触发，可以在设置里打开
 - Google App 被 HyperOS 冻结或已被清理时也能唤起
 
@@ -89,6 +90,7 @@ Circle to Search requested                   （小白条 → 圈定即搜）
 
 - 长按电源键没有反应：确认已勾选 `system` 作用域，并且日志里没有 `not found`。
 - 锁屏时唤起没有界面：在系统设置里允许 Google 应用的「锁屏显示」权限。
+- 弹出后没有开始听：在系统设置里允许 Google 应用（不是 Gemini 应用）使用麦克风。
 - 小白条打开的不是所选功能：打开「记录详细日志」再试一次，查看 `XiaoAi service action=...` 一行。
 - 圈定即搜没有界面：确认 Google App 进程出现 `Pixel spoof applied`。Google App 更新后
   可能收紧设备检测，若失效请在 Issue 附上日志。

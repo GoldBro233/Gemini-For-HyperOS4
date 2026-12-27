@@ -13,9 +13,13 @@ public final class AssistBridgeClient {
 
     private static final int SHOW_WITH_ASSIST = 1;
     private static final int SHOW_WITH_SCREENSHOT = 1 << 1;
-    private static final int SHOW_SOURCE_PUSH_TO_TALK = 1 << 4;
-    public static final int SHOW_POWER_ASSIST_WITH_SCREENSHOT =
-            SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT | SHOW_SOURCE_PUSH_TO_TALK;
+    private static final int SHOW_SOURCE_ASSIST_GESTURE = 1 << 2;
+
+    /**
+     * AssistUtils.INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS, sent for every entry point. Gemini
+     * starts listening for this type; for NAV_HANDLE_LONG_PRESS (7) it opens the keyboard instead.
+     */
+    private static final int INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS = 6;
 
     public static final int TRANSACTION_SELF_TEST = 0x5F474D49; // '_GMI'
     public static final int SELF_TEST_GEMINI = 1;
@@ -61,9 +65,8 @@ public final class AssistBridgeClient {
         if (m == null) return false;
         m.setAccessible(true);
 
-        int flags = includeScreenshot
-                ? SHOW_POWER_ASSIST_WITH_SCREENSHOT
-                : (SHOW_WITH_ASSIST | SHOW_SOURCE_PUSH_TO_TALK);
+        int flags = SHOW_WITH_ASSIST | SHOW_SOURCE_ASSIST_GESTURE;
+        if (includeScreenshot) flags |= SHOW_WITH_SCREENSHOT;
         Object[] args = buildShowSessionArgs(
                 m.getParameterTypes(), invocationSource, includeScreenshot, flags);
         Object result = m.invoke(svc, args);
@@ -132,7 +135,7 @@ public final class AssistBridgeClient {
 
     private static Bundle assistArgs(String source, boolean includeScreenshot) {
         Bundle args = new Bundle();
-        args.putInt("invocation_type", 7);
+        args.putInt("invocation_type", INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS);
         args.putString("invocation_source", source != null ? source : "POWER_LONG_PRESS");
         args.putBoolean("request_assist_structure", true);
         args.putBoolean("request_assist_screenshot", includeScreenshot);
