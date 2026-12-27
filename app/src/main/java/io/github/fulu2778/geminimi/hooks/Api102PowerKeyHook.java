@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
@@ -126,6 +127,7 @@ public final class Api102PowerKeyHook {
         hookSystemServerSettings(module);
         hookSettingsRewriteBlock(module);
         hookVoiceInteractionSessionReset(module);
+        hookSelfTestBinderBridge(module);
         hookMiuiPowerKeyRule(module);
         hookPowerKeyDown(module);
         hookPowerKeyUp(module);
@@ -578,6 +580,93 @@ public final class Api102PowerKeyHook {
         }
     }
 
+    /**
+     * Handles public IBinder.transact(TRANSACTION_SELF_TEST) from the module's SettingsActivity
+     * strictly authenticated by caller UID/package, executing Gemini or Circle to Search directly
+     * inside system_server with zero app-side hidden-API restrictions.
+     */
+    private static void hookSelfTestBinderBridge(XposedModule module) {
+        try {
+            Class<?> stub = Class.forName(
+                    "com.android.server.voiceinteraction.VoiceInteractionManagerService"
+                            + "$VoiceInteractionManagerServiceStub", false, sSystemServerClassLoader);
+            Method onTransact = findDeclaredMethodInHierarchy(
+                    stub, "onTransact", int.class, Parcel.class, Parcel.class, int.class);
+            if (onTransact == null) {
+                log(module, "onTransact not found on VoiceInteractionManagerServiceStub");
+                return;
+            }
+            onTransact.setAccessible(true);
+            HookHandle h = module.hook(onTransact).intercept(new Hooker() {
+                @Override
+                public Object intercept(Chain chain) throws Throwable {
+                    Object codeObj = chain.getArg(0);
+                    if (!(codeObj instanceof Integer)
+                            || (Integer) codeObj != AssistBridgeClient.TRANSACTION_SELF_TEST) {
+                        return chain.proceed();
+                    }
+                    int callingUid = Binder.getCallingUid();
+                    Context ctx = getSystemContext();
+                    String[] pkgs = resolvePackagesForUid(ctx, callingUid);
+                    if (!isModuleSelfCaller(callingUid, pkgs)) {
+                        log(module, "Rejected unauthorized self-test transact from uid=" + callingUid);
+                        return chain.proceed();
+                    }
+                    Parcel data = (Parcel) chain.getArg(1);
+                    Parcel reply = (Parcel) chain.getArg(2);
+                    int action = data != null ? data.readInt() : 0;
+                    boolean ok = false;
+                    long token = Binder.clearCallingIdentity();
+                    try {
+                        if (action == AssistBridgeClient.SELF_TEST_GEMINI && ctx != null) {
+                            ok = sendAssist(module, ctx, "MODULE_SELF_TEST");
+                        } else if (action == AssistBridgeClient.SELF_TEST_CIRCLE_TO_SEARCH) {
+                            ok = AssistBridgeClient.triggerContextualSearch(1);
+                        }
+                    } catch (Throwable t) {
+                        log(module, "self-test action=" + action + " failed: " + t);
+                    } finally {
+                        Binder.restoreCallingIdentity(token);
+                    }
+                    if (reply != null) {
+                        reply.writeNoException();
+                        reply.writeInt(ok ? 1 : 0);
+                    }
+                    return Boolean.TRUE;
+                }
+            });
+            sSystemHandles.add(h);
+        } catch (Throwable t) {
+            log(module, "hookSelfTestBinderBridge failed: " + t);
+        }
+    }
+
+    private static boolean isModuleSelfCaller(int callingUid, String[] pkgs) {
+        if (callingUid == 0 || callingUid == Process.SYSTEM_UID) {
+            return true;
+        }
+        if (pkgs == null) return false;
+        for (String p : pkgs) {
+            if (Constants.MODULE_PKG.equals(p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Method findDeclaredMethodInHierarchy(
+            Class<?> clazz, String name, Class<?>... pts) {
+        Class<?> c = clazz;
+        while (c != null) {
+            try {
+                return c.getDeclaredMethod(name, pts);
+            } catch (NoSuchMethodException ignored) {
+                c = c.getSuperclass();
+            }
+        }
+        return null;
+    }
+
     private static String[] resolvePackagesForUid(Context ctx, int uid) {
         if (ctx == null) return null;
         long token = Binder.clearCallingIdentity();
@@ -1019,7 +1108,7 @@ public final class Api102PowerKeyHook {
         long now = SystemClock.elapsedRealtime();
         synchronized (POWER_LOCK) {
             if (now - sLastAssistLaunchMs < SEND_ASSIST_DEBOUNCE_MS) {
-                logVerbose(module, "sendAssist debounced (" + (now - sLastAssistLaunchMs) + "ms)");
+                logVerbose(module, "sendAssist duplicate skipped (" + (now - sLastAssistLaunchMs) + "ms)");
                 return true;
             }
             sLastAssistLaunchMs = now;

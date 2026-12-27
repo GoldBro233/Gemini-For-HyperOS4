@@ -17,7 +17,37 @@ public final class AssistBridgeClient {
     public static final int SHOW_POWER_ASSIST_WITH_SCREENSHOT =
             SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT | SHOW_SOURCE_PUSH_TO_TALK;
 
+    public static final int TRANSACTION_SELF_TEST = 0x5F474D49; // '_GMI'
+    public static final int SELF_TEST_GEMINI = 1;
+    public static final int SELF_TEST_CIRCLE_TO_SEARCH = 2;
+
     private AssistBridgeClient() {}
+
+    /**
+     * Triggers Gemini Overlay or Circle to Search from the unprivileged module SettingsActivity
+     * using only public IBinder.transact() + ServiceManager.getService("voiceinteraction"),
+     * completely avoiding Android 17 hidden-API blocks on AIDL Stub proxies in app processes.
+     */
+    public static boolean invokeSelfTestViaBinder(int action) throws Exception {
+        IBinder binder = (IBinder) serviceManagerGet("voiceinteraction");
+        if (binder == null) {
+            throw new IllegalStateException("voiceinteraction service unavailable");
+        }
+        android.os.Parcel data = android.os.Parcel.obtain();
+        android.os.Parcel reply = android.os.Parcel.obtain();
+        try {
+            data.writeInt(action);
+            boolean handled = binder.transact(TRANSACTION_SELF_TEST, data, reply, 0);
+            if (!handled) {
+                throw new IllegalStateException("system_server hook not active");
+            }
+            reply.readException();
+            return reply.readInt() == 1;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
 
     public static boolean showVoiceInteractionSession(String invocationSource, boolean includeScreenshot)
             throws Exception {

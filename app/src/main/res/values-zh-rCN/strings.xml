@@ -19,6 +19,7 @@
     <string name="action_test_cs">测试圈搜</string>
     <string name="toast_hot_reload_none">当前没有运行中的目标进程需要热重载</string>
     <string name="toast_hot_reload_result">热重载完成：%1$d/%2$d 个进程成功</string>
+    <string name="toast_hot_reload_partial">热重载：%1$d/%2$d 已生效（%3$d 个冻结进程将在下次唤醒时生效）</string>
     <string name="toast_test_failed">唤起失败：%1$s</string>
 
     <string name="section_power_key">电源键与 Gemini Overlay</string>

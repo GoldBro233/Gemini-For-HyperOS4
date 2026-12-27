@@ -19,6 +19,7 @@
     <string name="action_test_cs">Test Circle</string>
     <string name="toast_hot_reload_none">No running hooked processes to reload</string>
     <string name="toast_hot_reload_result">Hot reload done: %1$d/%2$d succeeded</string>
+    <string name="toast_hot_reload_partial">Hot reload: %1$d/%2$d applied (%3$d frozen processes will apply on wake)</string>
     <string name="toast_test_failed">Trigger failed: %1$s</string>
 
     <string name="section_power_key">Power Key &amp; Gemini Overlay</string>

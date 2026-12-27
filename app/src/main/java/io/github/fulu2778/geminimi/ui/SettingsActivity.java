@@ -9,6 +9,8 @@ import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -33,6 +35,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.libxposed.service.HookedTarget;
@@ -48,6 +51,7 @@ public class SettingsActivity extends Activity implements XposedServiceBridge.Li
     private static final int STEP_LONG_PRESS_MS = 50;
     private static final int STEP_POWER_MENU_MS = 250;
     private static final int STEP_FLOATY_DELAY_MS = 10;
+    private static final long HOT_RELOAD_TIMEOUT_MS = 3000L;
     private static final String LAUNCHER_ALIAS_CLASS =
             "io.github.fulu2778.geminimi.ui.SettingsLauncherAlias";
 
@@ -316,6 +320,34 @@ public class SettingsActivity extends Activity implements XposedServiceBridge.Li
             final int total = targets.size();
             final AtomicInteger completed = new AtomicInteger(0);
             final AtomicInteger succeeded = new AtomicInteger(0);
+            final AtomicBoolean finished = new AtomicBoolean(false);
+            final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+            final Runnable finishAction = new Runnable() {
+                @Override
+                public void run() {
+                    if (!finished.compareAndSet(false, true)) return;
+                    if (isFinishing() || isDestroyed()) return;
+                    mHotReloadButton.setEnabled(mRemotePrefs != null);
+                    refreshDiagnostics();
+                    int done = completed.get();
+                    int ok = succeeded.get();
+                    if (done < total) {
+                        Toast.makeText(
+                                SettingsActivity.this,
+                                getString(R.string.toast_hot_reload_partial,
+                                        ok, total, total - done),
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(
+                                SettingsActivity.this,
+                                getString(R.string.toast_hot_reload_result, ok, total),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+            };
+            mainHandler.postDelayed(finishAction, HOT_RELOAD_TIMEOUT_MS);
+
             for (HookedTarget target : targets) {
                 mService.hotReloadModule(target, null, new XposedService.HotReloadCallback() {
                     @Override
@@ -324,19 +356,8 @@ public class SettingsActivity extends Activity implements XposedServiceBridge.Li
                             succeeded.incrementAndGet();
                         }
                         if (completed.incrementAndGet() >= total) {
-                            runOnUiThread(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    mHotReloadButton.setEnabled(mRemotePrefs != null);
-                                    refreshDiagnostics();
-                                    Toast.makeText(
-                                            SettingsActivity.this,
-                                            getString(R.string.toast_hot_reload_result,
-                                                    succeeded.get(), total),
-                                            Toast.LENGTH_SHORT).show();
-                                }
-                            });
+                            mainHandler.removeCallbacks(finishAction);
+                            runOnUiThread(finishAction);
                         }
                     }
                 });
@@ -353,10 +374,10 @@ public class SettingsActivity extends Activity implements XposedServiceBridge.Li
             @Override
             public void run() {
                 try {
-                    boolean ok = circleToSearch
-                            ? AssistBridgeClient.triggerContextualSearch(1)
-                            : AssistBridgeClient.showVoiceInteractionSession(
-                                    "MODULE_SELF_TEST", true);
+                    int action = circleToSearch
+                            ? AssistBridgeClient.SELF_TEST_CIRCLE_TO_SEARCH
+                            : AssistBridgeClient.SELF_TEST_GEMINI;
+                    boolean ok = AssistBridgeClient.invokeSelfTestViaBinder(action);
                     if (!ok) {
                         showToastOnUi(getString(R.string.toast_test_failed, "returned false"));
                     }
