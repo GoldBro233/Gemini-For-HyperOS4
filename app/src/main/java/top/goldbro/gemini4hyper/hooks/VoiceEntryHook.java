@@ -13,6 +13,7 @@ import android.os.Binder;
 import android.os.Handler;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.KeyEvent;
 
 import top.goldbro.gemini4hyper.Constants;
 import top.goldbro.gemini4hyper.ModuleConfig;
@@ -78,12 +79,19 @@ public final class VoiceEntryHook {
             if (!isSystemCaller()) return false;
             String action = intent.getAction();
             String startFrom = intent.getStringExtra(Constants.EXTRA_XIAOAI_START_FROM);
+            String function = intent.getStringExtra(Constants.EXTRA_XIAOAI_FUNCTION);
             HookPolicy.VoiceIntentRoute route = HookPolicy.classifyXiaoAiVoiceIntent(
-                    action, startFrom,
+                    action, startFrom, function,
                     ModuleConfig.getNavigationBarAction(module),
                     ModuleConfig.isVoiceEntriesEnabled(module));
-            logVerbose(module, "XiaoAi service action=" + action + " from=" + startFrom + " -> " + route);
+            logVerbose(module, "XiaoAi service action=" + action + " from=" + startFrom
+                    + " function=" + function + " -> " + route);
             if (route == HookPolicy.VoiceIntentRoute.PASSTHROUGH) return false;
+            // One kind of AI key sends an intent for the press and another for the release.
+            if (intent.getIntExtra(Constants.EXTRA_XIAOAI_KEY_ACTION, KeyEvent.ACTION_DOWN)
+                    == KeyEvent.ACTION_UP) {
+                return true;
+            }
 
             long now = SystemClock.elapsedRealtime();
             synchronized (VoiceEntryHook.class) {

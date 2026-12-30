@@ -18,6 +18,8 @@ public final class Constants {
     public static final String ACTION_XIAOAI_VOICE_TRIGGER =
             "com.miui.voicetrigger.ACTION_VOICE_TRIGGER_START_VOICEASSIST";
     public static final String EXTRA_XIAOAI_START_FROM = "voice_assist_start_from_key";
+    public static final String EXTRA_XIAOAI_FUNCTION = "voice_assist_function_key";
+    public static final String EXTRA_XIAOAI_KEY_ACTION = "key_action";
 
     public static final String SECURE_ASSISTANT         = "assistant";
     public static final String SECURE_VOICE_INTERACT    = "voice_interaction_service";

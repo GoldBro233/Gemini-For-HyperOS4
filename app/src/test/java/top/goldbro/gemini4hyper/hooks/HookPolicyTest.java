@@ -38,12 +38,18 @@ public class HookPolicyTest {
     public void routesNavigationBarByItsOwnOptionOnly() {
         for (boolean voiceEntries : new boolean[]{true, false}) {
             for (String startFrom : new String[]{GESTURE_LINE, "long_press_home_key", null}) {
-                assertEquals(VoiceIntentRoute.GEMINI, HookPolicy.classifyXiaoAiVoiceIntent(
-                        Intent.ACTION_ASSIST, startFrom, NavigationBarAction.GEMINI, voiceEntries));
-                assertEquals(VoiceIntentRoute.CIRCLE_TO_SEARCH, HookPolicy.classifyXiaoAiVoiceIntent(
-                        Intent.ACTION_ASSIST, startFrom, NavigationBarAction.CIRCLE_TO_SEARCH, voiceEntries));
-                assertEquals(VoiceIntentRoute.PASSTHROUGH, HookPolicy.classifyXiaoAiVoiceIntent(
-                        Intent.ACTION_ASSIST, startFrom, NavigationBarAction.SYSTEM, voiceEntries));
+                // The home key asks for XiaoAi's screen recognition.
+                for (String function : new String[]{null, "start_screen_recognition"}) {
+                    assertEquals(VoiceIntentRoute.GEMINI, HookPolicy.classifyXiaoAiVoiceIntent(
+                            Intent.ACTION_ASSIST, startFrom, function,
+                            NavigationBarAction.GEMINI, voiceEntries));
+                    assertEquals(VoiceIntentRoute.CIRCLE_TO_SEARCH, HookPolicy.classifyXiaoAiVoiceIntent(
+                            Intent.ACTION_ASSIST, startFrom, function,
+                            NavigationBarAction.CIRCLE_TO_SEARCH, voiceEntries));
+                    assertEquals(VoiceIntentRoute.PASSTHROUGH, HookPolicy.classifyXiaoAiVoiceIntent(
+                            Intent.ACTION_ASSIST, startFrom, function,
+                            NavigationBarAction.SYSTEM, voiceEntries));
+                }
             }
         }
     }
@@ -54,25 +60,41 @@ public class HookPolicyTest {
             for (String action : new String[]{Constants.ACTION_XIAOAI_BLUETOOTH,
                     Constants.ACTION_XIAOAI_VOICE_TRIGGER, Intent.ACTION_VOICE_COMMAND}) {
                 assertEquals(VoiceIntentRoute.GEMINI,
-                        HookPolicy.classifyXiaoAiVoiceIntent(action, null, navigationBar, true));
+                        HookPolicy.classifyXiaoAiVoiceIntent(action, null, null, navigationBar, true));
                 assertEquals(VoiceIntentRoute.PASSTHROUGH,
-                        HookPolicy.classifyXiaoAiVoiceIntent(action, null, navigationBar, false));
+                        HookPolicy.classifyXiaoAiVoiceIntent(action, null, null, navigationBar, false));
             }
-            assertEquals(VoiceIntentRoute.GEMINI, HookPolicy.classifyXiaoAiVoiceIntent(
-                    Intent.ACTION_ASSIST, "bluetooth_headset", navigationBar, true));
-            assertEquals(VoiceIntentRoute.PASSTHROUGH, HookPolicy.classifyXiaoAiVoiceIntent(
-                    Intent.ACTION_ASSIST, "bluetooth_headset", navigationBar, false));
+            for (String startFrom : new String[]{"headset", "long_press_mi_ai_key"}) {
+                assertEquals(VoiceIntentRoute.GEMINI, HookPolicy.classifyXiaoAiVoiceIntent(
+                        Intent.ACTION_ASSIST, startFrom, null, navigationBar, true));
+                assertEquals(VoiceIntentRoute.PASSTHROUGH, HookPolicy.classifyXiaoAiVoiceIntent(
+                        Intent.ACTION_ASSIST, startFrom, null, navigationBar, false));
+            }
+        }
+    }
+
+    @Test
+    public void leavesOtherXiaoAiFunctionsAlone() {
+        String[][] requests = {
+                {"click_mi_ai_key", null},
+                {"three_gesture_up", null},
+                {"shortcut_key", "xiaoai_memory_screen"},
+                {"two_gesture_long_press", "start_screen_recognition"},
+        };
+        for (String[] request : requests) {
+            assertEquals(request[0], VoiceIntentRoute.PASSTHROUGH, HookPolicy.classifyXiaoAiVoiceIntent(
+                    Intent.ACTION_ASSIST, request[0], request[1], NavigationBarAction.GEMINI, true));
         }
     }
 
     @Test
     public void leavesPowerKeyAndInternalIntentsToXiaoAi() {
         assertEquals(VoiceIntentRoute.PASSTHROUGH, HookPolicy.classifyXiaoAiVoiceIntent(
-                Intent.ACTION_ASSIST, "long_press_power_key", NavigationBarAction.GEMINI, true));
+                Intent.ACTION_ASSIST, "long_press_power_key", null, NavigationBarAction.GEMINI, true));
         assertEquals(VoiceIntentRoute.PASSTHROUGH, HookPolicy.classifyXiaoAiVoiceIntent(
-                "com.xiaomi.voiceassistant.INTERNAL_SYNC", null, NavigationBarAction.GEMINI, true));
+                "com.xiaomi.voiceassistant.INTERNAL_SYNC", null, null, NavigationBarAction.GEMINI, true));
         assertEquals(VoiceIntentRoute.PASSTHROUGH,
-                HookPolicy.classifyXiaoAiVoiceIntent(null, null, NavigationBarAction.GEMINI, true));
+                HookPolicy.classifyXiaoAiVoiceIntent(null, null, null, NavigationBarAction.GEMINI, true));
     }
 
     @Test

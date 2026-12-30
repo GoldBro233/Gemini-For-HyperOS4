@@ -21,6 +21,12 @@ final class HookPolicy {
     private static final String GESTURE_LINE_ORIGIN = "gesture_line";
     private static final String HOME_KEY_ORIGIN = "long_press_home_key";
 
+    /** Entries whose ACTION_ASSIST intent saves the screen to XiaoAi's memory. */
+    private static final Set<String> MEMORY_ORIGINS = Set.of(
+            "click_mi_ai_key",
+            "three_gesture_up",
+            "favorite_auto_sync");
+
     private static final Set<String> CONTEXTUAL_SEARCH_CALLERS = Set.of(
             Constants.MIUI_HOME_PKG,
             Constants.SYSTEMUI_PKG,
@@ -74,8 +80,10 @@ final class HookPolicy {
     /**
      * Decides what an intent for XiaoAi's VoiceService opens. Each option only affects its own
      * entries: with an option off, those entries reach XiaoAi as before.
+     *
+     * @param function the XiaoAi function the intent asks for, or null to wake the assistant
      */
-    static VoiceIntentRoute classifyXiaoAiVoiceIntent(String action, String startFrom,
+    static VoiceIntentRoute classifyXiaoAiVoiceIntent(String action, String startFrom, String function,
             NavigationBarAction navigationBarAction, boolean voiceEntriesEnabled) {
         if (Intent.ACTION_ASSIST.equals(action)) {
             if (startFrom == null || startFrom.contains(GESTURE_LINE_ORIGIN)
@@ -86,8 +94,9 @@ final class HookPolicy {
                     default: return VoiceIntentRoute.PASSTHROUGH;
                 }
             }
-            if (startFrom.startsWith(POWER_KEY_ORIGIN)) {
-                // Reaches XiaoAi only while the power-key switch is off.
+            // The power key reaches XiaoAi only while its switch is off.
+            if (startFrom.startsWith(POWER_KEY_ORIGIN)
+                    || function != null || MEMORY_ORIGINS.contains(startFrom)) {
                 return VoiceIntentRoute.PASSTHROUGH;
             }
         } else if (!Constants.ACTION_XIAOAI_BLUETOOTH.equals(action)
