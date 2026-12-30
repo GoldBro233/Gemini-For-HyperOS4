@@ -22,7 +22,7 @@ public final class XposedServiceBridge {
 
     private XposedServiceBridge() {}
 
-    public static void ensureInitialized() {
+    private static void ensureInitialized() {
         if (sInitialized) return;
         synchronized (XposedServiceBridge.class) {
             if (sInitialized) return;
@@ -43,11 +43,6 @@ public final class XposedServiceBridge {
                 }
             });
         }
-    }
-
-    public static XposedService getService() {
-        ensureInitialized();
-        return sService;
     }
 
     public static void addListener(Listener listener) {

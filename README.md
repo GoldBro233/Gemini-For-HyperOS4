@@ -146,5 +146,6 @@ app/build/outputs/apk/debug/app-debug.apk
 
 ## 仓库
 
-- 本模块仓库：[fulu2778/Gemini-For-HyperOS4](https://github.com/fulu2778/Gemini-For-HyperOS4)
+- 本仓库：[Goldbro233/Gemini-For-HyperOS4](https://gitea.goldbro.top/Goldbro233/Gemini-For-HyperOS4)，在上游基础上重写并独立维护
+- 上游：[fulu2778/Gemini-For-HyperOS4](https://github.com/fulu2778/Gemini-For-HyperOS4)
 - 前身 GeminiMi（`com.vince.geminimi`，SherlockChiang/Gemini-mi）见「参考与致谢」
