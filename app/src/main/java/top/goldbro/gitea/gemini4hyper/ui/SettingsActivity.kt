@@ -3,6 +3,7 @@ package top.goldbro.gitea.gemini4hyper.ui
 import android.content.ComponentName
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -81,6 +83,7 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /**
  * Native HyperOS MIUIX Compose settings screen backed by libxposed API 102 RemotePreferences.
@@ -140,7 +143,7 @@ class SettingsActivity : ComponentActivity() {
     }
 
     /** Everything that keeps Gemini or Circle to Search from working, empty when all is well. */
-    internal fun findProblems(service: XposedService, config: SettingsUiState): List<String> {
+    internal fun findProblems(service: XposedService, needsGoogleAssistant: Boolean): List<String> {
         val problems = mutableListOf<String>()
         val missing = Constants.REQUIRED_SCOPE.toSet() - service.scope.toSet()
         if (missing.isNotEmpty()) {
@@ -149,7 +152,7 @@ class SettingsActivity : ComponentActivity() {
         if (googleAppVersion() == null) {
             problems += getString(R.string.problem_no_google_app)
         }
-        if (config.geminiEnabled) {
+        if (needsGoogleAssistant) {
             val assistant = Settings.Secure.getString(contentResolver, Constants.SECURE_VOICE_INTERACT)
             if (assistant != Constants.GSB_ASSIST_SERVICE) {
                 problems += getString(R.string.problem_assistant)
@@ -241,7 +244,8 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    internal fun triggerSelfTest(circleToSearch: Boolean) {
+    internal fun triggerSelfTest(circleToSearch: Boolean, onBusyChanged: (Boolean) -> Unit) {
+        onBusyChanged(true)
         Thread({
             try {
                 val action = if (circleToSearch) {
@@ -256,6 +260,7 @@ class SettingsActivity : ComponentActivity() {
             } catch (t: Throwable) {
                 showToast(getString(R.string.toast_test_failed, t.message ?: t.toString()))
             }
+            runOnUiThread { onBusyChanged(false) }
         }, "GeminiMi-SelfTest").start()
     }
 
@@ -321,6 +326,8 @@ private fun SettingsApp(activity: SettingsActivity, isDark: Boolean) {
     var prefsError by remember { mutableStateOf<String?>(null) }
     var config by remember { mutableStateOf(SettingsUiState()) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    // Kept here because leaving the advanced screen does not end a test or reload.
+    var busy by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val listener = XposedServiceBridge.Listener { bound ->
@@ -350,6 +357,8 @@ private fun SettingsApp(activity: SettingsActivity, isDark: Boolean) {
         AdvancedScreen(
             activity = activity,
             service = service.takeIf { prefs != null },
+            busy = busy,
+            onBusyChanged = { busy = it },
             config = config,
             edit = edit,
             onReset = {
@@ -493,13 +502,14 @@ private fun MainScreen(
 private fun AdvancedScreen(
     activity: SettingsActivity,
     service: XposedService?,
+    busy: Boolean,
+    onBusyChanged: (Boolean) -> Unit,
     config: SettingsUiState,
     edit: (SharedPreferences.Editor.() -> Unit) -> Unit,
     onReset: () -> Unit,
     onBack: () -> Unit
 ) {
     var hideIcon by remember { mutableStateOf(activity.isLauncherIconHidden()) }
-    var reloading by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     val connected = service != null
 
@@ -527,20 +537,20 @@ private fun AdvancedScreen(
         SettingsCard {
             ArrowPreference(
                 title = stringResource(R.string.action_test_gemini),
-                enabled = connected && config.geminiEnabled,
-                onClick = { activity.triggerSelfTest(circleToSearch = false) }
+                enabled = connected && !busy && config.geminiEnabled,
+                onClick = { activity.triggerSelfTest(circleToSearch = false, onBusyChanged) }
             )
             ArrowPreference(
                 title = stringResource(R.string.action_test_cs),
-                enabled = connected && config.moduleEnabled &&
+                enabled = connected && !busy && config.moduleEnabled &&
                     config.navigationBarAction == NavigationBarAction.CIRCLE_TO_SEARCH,
-                onClick = { activity.triggerSelfTest(circleToSearch = true) }
+                onClick = { activity.triggerSelfTest(circleToSearch = true, onBusyChanged) }
             )
             ArrowPreference(
                 title = stringResource(R.string.action_hot_reload),
                 summary = stringResource(R.string.action_hot_reload_desc),
-                enabled = connected && !reloading,
-                onClick = { service?.let { activity.triggerHotReloadAll(it) { busy -> reloading = busy } } }
+                enabled = connected && !busy,
+                onClick = { service?.let { activity.triggerHotReloadAll(it, onBusyChanged) } }
             )
             SwitchPreference(
                 title = stringResource(R.string.pref_verbose_logging),
@@ -598,6 +608,27 @@ private fun rememberResumeCount(): Int {
     return count
 }
 
+/** Changes whenever the system assistant does, which system_server also does on its own. */
+@Composable
+private fun rememberAssistantChangeCount(activity: SettingsActivity): Int {
+    var count by remember { mutableIntStateOf(0) }
+    DisposableEffect(activity) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                count++
+            }
+        }
+        activity.contentResolver.registerContentObserver(
+            Settings.Secure.getUriFor(Constants.SECURE_VOICE_INTERACT), false, observer
+        )
+        onDispose { activity.contentResolver.unregisterContentObserver(observer) }
+    }
+    return count
+}
+
+/** How long system_server gets to switch the assistant before a wrong one counts as a problem. */
+private const val ASSISTANT_SWITCH_MS = 1000L
+
 @Composable
 private fun StatusCard(
     activity: SettingsActivity,
@@ -607,8 +638,14 @@ private fun StatusCard(
     config: SettingsUiState
 ) {
     val resumeCount = rememberResumeCount()
-    val problems = remember(service, config, resumeCount) {
-        service?.let { activity.findProblems(it, config) }.orEmpty()
+    val assistantChangeCount = rememberAssistantChangeCount(activity)
+    val geminiSettled by produceState(config.geminiEnabled, config.geminiEnabled) {
+        delay(ASSISTANT_SWITCH_MS)
+        value = config.geminiEnabled
+    }
+    val needsGoogleAssistant = config.geminiEnabled && geminiSettled
+    val problems = remember(service, needsGoogleAssistant, resumeCount, assistantChangeCount) {
+        service?.let { activity.findProblems(it, needsGoogleAssistant) }.orEmpty()
     }
 
     val ok = if (isDark) Color(0xFF36D167) else Color(0xFF26A44E)
@@ -758,7 +795,11 @@ private fun DurationSlider(
         Slider(
             value = dragged,
             onValueChange = { dragged = it },
-            onValueChangeFinished = { onValueCommitted(snapped()) },
+            onValueChangeFinished = {
+                // Snapping back to the saved value does not reset the state by itself.
+                dragged = snapped().toFloat()
+                onValueCommitted(snapped())
+            },
             valueRange = minMs.toFloat()..maxMs.toFloat(),
             enabled = enabled
         )
