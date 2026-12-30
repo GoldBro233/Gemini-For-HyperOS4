@@ -21,7 +21,7 @@ android {
 
     defaultConfig {
         applicationId "top.goldbro.gitea.gemini4hyper"
-        minSdk 30
+        minSdk 35
         targetSdk 37
         versionCode 20261200
         versionName "2026.12.0"
