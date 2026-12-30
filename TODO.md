@@ -82,7 +82,7 @@ adb logcat -d | grep GeminiMi
 
 - [ ] 从旧包名 `io.github.fulu2778.geminimi` 迁移：按 README 步骤操作后，新模块正常工作，关闭「启用模块」能恢复原来的助手
 - [ ] 正式签名包能安装并正常工作（签名和调试包不同，需要先卸载调试包；卸载前先关闭「启用模块」）
-- [ ] CI 构建通过
+- [x] CI 构建通过
 - [ ] 全新安装：LSPosed 推荐作用域只有 `system` 和 Google App
 
 ## 四、需要其他设备
