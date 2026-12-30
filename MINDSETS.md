@@ -125,4 +125,3 @@
 2. **HyperOS 深度适配与兼容矩阵**
    - 持续跟踪 HyperOS 4 / Android 17 小版本对 `PowerKeyRule`、`ActivityManagerService` 和 `ContextualSearchManagerService` 的方法签名变更，必要时引入更健壮的特征匹配。
    - 探索对 `com.miui.voiceassistoverlay` / `com.miui.voiceassistProxy` 弹窗与引导的按需静默。
-3. **体验与诊断完善**
