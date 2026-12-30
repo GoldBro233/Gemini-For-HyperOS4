@@ -58,15 +58,16 @@
 - **只走 VIS 会话，不直接启动 `FloatyActivity`**：
   - HyperOS 的 `GreezeManagerService` 会冻结后台 Google App。此时 `showSessionForActiveService` 仍返回 `true`，但请求停在被冻结的进程里，表现为只有震动。旧方案直接启动 `FloatyActivity` 能弹出，只是因为启动 Activity 会顺带解冻，代价是 Google 自己拉起的窗口被 `CLEAR_TASK` 销毁重建。
   - 现在唤起前调用 `GreezeManagerService.thawUidAsync(uid, 1000, "activity_start")`，与系统启动 Activity 时的调用相同。
-  - Google App 进程全部被杀后，首个会话请求约有一半会在它内部冷启动时丢失（实测 30 次丢 14 次）。若唤起时 `:search` 进程不在，1 秒后检查 Google App 是否在前台，不在则补发一次。不能更早：Google App 会拒绝间隔过短的连续唤起（两次 `onShow` 相隔 158ms 被拒，435ms 通过）。放开自启动权限不能解决这个问题。
-  - 进程还活着时也检查（500ms 后）：实测丢过一次，当时 Google App 冻结了 120 秒，解冻时同时处理积压的 `onLockscreenShown` 和模块热重载，会话 18ms 后被解绑，界面没有出现。单独重现“冻结期间锁屏”3 次都能弹出，原因未完全确定，由补发兜底。Gemini 已打开时再次请求不会把它关掉，补发没有副作用。
+  - Google App 进程全部被杀后，首个会话请求约有一半会在它内部冷启动时丢失（实测 30 次丢 14 次）。若唤起时 `:search` 进程不在，1 秒内 Google App 一直没到前台就补发一次；期间每 100ms 看一次，出现过或屏幕已熄灭就不再补发，避免用户关掉后又弹出来。不能更早：Google App 会拒绝间隔过短的连续唤起（两次 `onShow` 相隔 158ms 被拒，435ms 通过）。放开自启动权限不能解决这个问题。
+  - 进程还活着时也检查（500ms 内）：实测丢过一次，当时 Google App 冻结了 120 秒，解冻时同时处理积压的 `onLockscreenShown` 和模块热重载，会话 18ms 后被解绑，界面没有出现。单独重现“冻结期间锁屏”3 次都能弹出，原因未完全确定，由补发兜底。Gemini 已打开时再次请求不会把它关掉，补发没有副作用。
   - 重绑 VIS（`switchImplementationIfNeeded`）必须在主线程执行。新建实现时会创建 `Handler`，在没有 Looper 的 Binder 线程上会抛异常，并留下已关闭一半的 `mImpl`，此后每次重绑都失败，直到重启。
 
 ### 2. 小爱入口分流（`VoiceEntryHook` + `HookPolicy`）
 - **在 `ActivityManagerService.startService` 分流，不进入小爱进程**：
   - 小爱 `VoiceService` 同时承接小白条手势（`ACTION_ASSIST` + `voice_assist_start_from_key=double_click_and_long_click_fullscreen_gesture_line`）、蓝牙耳机（`com.xiaoai.ACTION_BLUETOOTH_START_VOICEASSIST`）、线控（`ACTION_VOICE_COMMAND`）和语音唤醒（`com.miui.voicetrigger.ACTION_VOICE_TRIGGER_START_VOICEASSIST`）。
   - 早期版本在小爱的 `onStartCommand` 里拦截。这些入口用 `startForegroundService` 启动小爱，拦截后没有前台通知，约 30 秒后小爱因 `ForegroundServiceDidNotStartInTimeException` 崩溃。在启动之前分流就没有这个问题，也不需要跨进程提权。
-  - 只处理系统应用发起的请求，避免第三方应用借小爱的导出服务弹出 Gemini。
+  - 只处理系统应用发起的请求，避免第三方应用借小爱的导出服务弹出 Gemini。先检查调用方，再读取 Intent 的附加数据。
+  - 唤起放到后台线程，不让桌面等待：VIS 需要重绑时最长要等 800ms。唤起失败时，用原调用方的身份补上原来的启动请求，回到小爱。
 - **长按小白条的前提**：手势由桌面识别，只有显示提示线（`hide_gesture_line=0`）且 `NavLongPress` 是 `VoiceAssistant*` 时才会启动小爱，模块也才接得到。使用经典导航键（`force_fsg_nav_bar=0`）时，对应入口是 `long_press_home_key`，由系统按 `Settings.System` 里的同名设置启动小爱，走同一个三选一。设置页读取这些值，接不到时把选项变灰并说明原因。
 - **开关互不影响**：小白条和主屏幕键只看自己的三选一，耳机和语音唤醒只看语音入口开关，来自电源键的请求交还给小爱。关闭某个开关，对应入口就回到系统原来的行为。
 - **助手设置（`ConfigSync`）**：

@@ -21,6 +21,10 @@ public class HookPolicyTest {
     public void authorizesOnlyAllowlistedContextualSearchCallers() {
         assertTrue(HookPolicy.isAllowedContextualSearchCaller(0, null));
         assertTrue(HookPolicy.isAllowedContextualSearchCaller(1000, null));
+        // The system uid of a second user, and of the dual-app user 999.
+        assertTrue(HookPolicy.isAllowedContextualSearchCaller(1001000, null));
+        assertTrue(HookPolicy.isAllowedContextualSearchCaller(99901000, null));
+        assertFalse(HookPolicy.isAllowedContextualSearchCaller(1010999, null));
         for (String pkg : new String[]{
                 Constants.MIUI_HOME_PKG, Constants.SYSTEMUI_PKG, Constants.GSB_PKG}) {
             assertTrue(HookPolicy.isAllowedContextualSearchCaller(10123, new String[]{pkg}));

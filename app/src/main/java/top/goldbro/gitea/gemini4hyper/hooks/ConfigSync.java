@@ -114,7 +114,8 @@ public final class ConfigSync {
         }
     }
 
-    private static void useGoogleSettings(XposedModule module, ContentResolver cr)
+    /** Points the assistant to Google, after saving the original settings. */
+    static synchronized void useGoogleSettings(XposedModule module, ContentResolver cr)
             throws IOException, JSONException {
         if (!BACKUP.getBaseFile().exists()) {
             JSONObject original = new JSONObject();
@@ -133,7 +134,7 @@ public final class ConfigSync {
         }
     }
 
-    private static void restoreSettings(XposedModule module, ContentResolver cr)
+    private static synchronized void restoreSettings(XposedModule module, ContentResolver cr)
             throws IOException, JSONException {
         if (!BACKUP.getBaseFile().exists()) return;
         JSONObject original = new JSONObject(
@@ -189,7 +190,9 @@ public final class ConfigSync {
                     String key = (String) chain.getArg(0);
                     String value = (String) chain.getArg(1);
                     String replacement = HookPolicy.rewriteProtectedSecureSetting(key, value);
-                    if (replacement == null || !ModuleConfig.isGeminiEnabled(module)) {
+                    // Without a backup, this value may be the original that is still to be saved.
+                    if (replacement == null || !ModuleConfig.isGeminiEnabled(module)
+                            || !BACKUP.getBaseFile().exists()) {
                         return chain.proceed();
                     }
                     log(module, "kept " + key + " on Google instead of " + value);

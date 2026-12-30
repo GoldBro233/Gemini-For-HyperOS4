@@ -9,12 +9,14 @@ import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.setField;
 import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.app.KeyguardManager;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.os.VibrationEffect;
@@ -25,10 +27,13 @@ import top.goldbro.gitea.gemini4hyper.AssistBridgeClient;
 import top.goldbro.gitea.gemini4hyper.Constants;
 import top.goldbro.gitea.gemini4hyper.ModuleConfig;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+
+import org.json.JSONException;
 
 import io.github.libxposed.api.XposedInterface.Chain;
 import io.github.libxposed.api.XposedModule;
@@ -48,6 +53,8 @@ public final class GeminiLauncher {
     // second request that arrives too soon (seen at 158 ms, not at 435 ms), so leave a margin.
     private static final long CHECK_DELAY_MS = 500L;
     private static final long COLD_START_CHECK_DELAY_MS = 1000L;
+    private static final long CHECK_POLL_MS = 100L;
+    private static final Object CHECK_TOKEN = new Object();
 
     private static ClassLoader sClassLoader;
 
@@ -80,6 +87,7 @@ public final class GeminiLauncher {
 
     /** Returns whether the system accepted the request. */
     static boolean launch(XposedModule module, String source) {
+        if (!ModuleConfig.isGeminiEnabled(module)) return false;
         Context ctx = HookUtil.systemContext();
         long token = Binder.clearCallingIdentity();
         try {
@@ -107,13 +115,12 @@ public final class GeminiLauncher {
         return ctx.getSystemService(KeyguardManager.class).isKeyguardLocked();
     }
 
-    private static void ensureGoogleAssistant(XposedModule module, Context ctx) {
-        String current = Settings.Secure.getString(
-                ctx.getContentResolver(), Constants.SECURE_VOICE_INTERACT);
-        if (!Constants.GSB_ASSIST_SERVICE.equals(current)) {
-            Settings.Secure.putString(ctx.getContentResolver(),
-                    Constants.SECURE_VOICE_INTERACT, Constants.GSB_ASSIST_SERVICE);
-            log(module, "voice interaction service set back to Google");
+    private static void ensureGoogleAssistant(XposedModule module, Context ctx)
+            throws IOException, JSONException {
+        ContentResolver cr = ctx.getContentResolver();
+        if (!Constants.GSB_ASSIST_SERVICE.equals(
+                Settings.Secure.getString(cr, Constants.SECURE_VOICE_INTERACT))) {
+            ConfigSync.useGoogleSettings(module, cr);
         }
     }
 
@@ -186,8 +193,11 @@ public final class GeminiLauncher {
                 // An interrupted rebind leaves mImpl already shut down. Every later rebind then fails
                 // shutting it down again, until a reboot. Drop it so a new one is created.
                 log(module, "voice interaction rebind failed, recreating: " + e.getCause());
-                setField(serviceStub, "mImpl", null);
-                rebind.invoke(serviceStub, true);
+                // The service guards mImpl with its own lock.
+                synchronized (serviceStub) {
+                    setField(serviceStub, "mImpl", null);
+                    rebind.invoke(serviceStub, true);
+                }
             }
         } catch (Throwable t) {
             logError(module, "voice interaction rebind failed", t);
@@ -214,21 +224,38 @@ public final class GeminiLauncher {
     }
 
     /**
-     * Requests the session once more if Gemini has not reached the foreground after the delay. The
+     * Requests the session once more if Gemini has not reached the foreground within the delay. The
      * Google App often drops a request while starting up, and was seen to drop one right after a
-     * long freeze. Requesting it again while Gemini is already open has no effect.
+     * long freeze. Watches during the whole delay rather than looking once at its end, so that
+     * Gemini does not come back after the user has already closed it or turned the screen off.
      */
     private static void scheduleCheck(XposedModule module, Context ctx, long delayMs) {
-        HookUtil.worker().postDelayed(() -> {
-            try {
-                if (isGoogleAppOnTop(ctx)) return;
-                boolean accepted = AssistBridgeClient.showVoiceInteractionSession(
-                        "RETRY", !isKeyguardLocked(ctx));
-                log(module, "Gemini did not appear; session requested again: " + accepted);
-            } catch (Throwable t) {
-                logError(module, "Gemini check failed", t);
+        Handler worker = HookUtil.worker();
+        boolean screenWasOn = isScreenOn(ctx);
+        long deadline = SystemClock.uptimeMillis() + delayMs;
+        // Only the latest request needs watching.
+        worker.removeCallbacksAndMessages(CHECK_TOKEN);
+        worker.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (isGoogleAppOnTop(ctx) || screenWasOn && !isScreenOn(ctx)) return;
+                    if (SystemClock.uptimeMillis() < deadline) {
+                        worker.postDelayed(this, CHECK_TOKEN, CHECK_POLL_MS);
+                        return;
+                    }
+                    boolean accepted = AssistBridgeClient.showVoiceInteractionSession(
+                            "RETRY", !isKeyguardLocked(ctx));
+                    log(module, "Gemini did not appear; session requested again: " + accepted);
+                } catch (Throwable t) {
+                    logError(module, "Gemini check failed", t);
+                }
             }
-        }, delayMs);
+        }, CHECK_TOKEN, CHECK_POLL_MS);
+    }
+
+    private static boolean isScreenOn(Context ctx) {
+        return ctx.getSystemService(PowerManager.class).isInteractive();
     }
 
     @SuppressWarnings("deprecation")

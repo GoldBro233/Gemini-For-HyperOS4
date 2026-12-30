@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Binder;
+import android.os.Handler;
 import android.os.Process;
 import android.os.SystemClock;
 
@@ -18,6 +19,8 @@ import top.goldbro.gitea.gemini4hyper.ModuleConfig;
 
 import java.lang.reflect.Method;
 
+import io.github.libxposed.api.XposedInterface.Chain;
+import io.github.libxposed.api.XposedInterface.Invoker;
 import io.github.libxposed.api.XposedModule;
 
 /**
@@ -37,12 +40,9 @@ public final class VoiceEntryHook {
         try {
             Method startService = findStartService(
                     Class.forName("com.android.server.am.ActivityManagerService", false, cl));
-            module.hook(startService).intercept(chain -> {
-                Intent intent = (Intent) chain.getArg(1);
-                return intent != null && route(module, intent)
-                        ? new ComponentName(Constants.XIAOAI_PKG, Constants.XIAOAI_VOICE_SERVICE)
-                        : chain.proceed();
-            });
+            module.hook(startService).intercept(chain -> takeOver(module, startService, chain)
+                    ? new ComponentName(Constants.XIAOAI_PKG, Constants.XIAOAI_VOICE_SERVICE)
+                    : chain.proceed());
             log(module, "startService hooked");
         } catch (Throwable t) {
             logError(module, "startService hook failed", t);
@@ -63,11 +63,19 @@ public final class VoiceEntryHook {
         return found;
     }
 
-    private static boolean route(XposedModule module, Intent intent) {
+    /**
+     * Opens Gemini or Circle to Search on the worker thread, because the caller waits for this
+     * binder call and may be the launcher or system_server itself.
+     */
+    private static boolean takeOver(XposedModule module, Method startService, Chain chain) {
+        Intent intent = (Intent) chain.getArg(1);
+        if (intent == null) return false;
         ComponentName component = intent.getComponent();
         String target = component != null ? component.getPackageName() : intent.getPackage();
         if (!Constants.XIAOAI_PKG.equals(target)) return false;
         try {
+            // Checked first, so that extras of third-party apps are never unparcelled here.
+            if (!isSystemCaller()) return false;
             String action = intent.getAction();
             String startFrom = intent.getStringExtra(Constants.EXTRA_XIAOAI_START_FROM);
             HookPolicy.VoiceIntentRoute route = HookPolicy.classifyXiaoAiVoiceIntent(
@@ -75,26 +83,50 @@ public final class VoiceEntryHook {
                     ModuleConfig.getNavigationBarAction(module),
                     ModuleConfig.isVoiceEntriesEnabled(module));
             logVerbose(module, "XiaoAi service action=" + action + " from=" + startFrom + " -> " + route);
-            if (route == HookPolicy.VoiceIntentRoute.PASSTHROUGH || !isSystemCaller()) return false;
+            if (route == HookPolicy.VoiceIntentRoute.PASSTHROUGH) return false;
 
             long now = SystemClock.elapsedRealtime();
             synchronized (VoiceEntryHook.class) {
                 if (now - sLastRoutedMs < DEBOUNCE_MS) return true;
                 sLastRoutedMs = now;
             }
-            return route == HookPolicy.VoiceIntentRoute.CIRCLE_TO_SEARCH
-                    ? CircleToSearchHooker.trigger(module)
-                    : GeminiLauncher.launch(module, "XIAOAI_" + action);
+            Object activityManager = chain.getThisObject();
+            Object[] args = chain.getArgs().toArray();
+            long caller = Binder.clearCallingIdentity();
+            Binder.restoreCallingIdentity(caller);
+            Handler worker = HookUtil.worker();
+            return worker.post(() -> {
+                boolean opened = route == HookPolicy.VoiceIntentRoute.CIRCLE_TO_SEARCH
+                        ? CircleToSearchHooker.trigger(module)
+                        : GeminiLauncher.launch(module, "XIAOAI_" + action);
+                if (!opened) startXiaoAi(module, startService, activityManager, args, caller);
+            });
         } catch (Throwable t) {
             logError(module, "XiaoAi entry routing failed", t);
             return false;
         }
     }
 
+    /** Runs the original request with the identity of its caller, after a failed takeover. */
+    private static void startXiaoAi(XposedModule module, Method startService,
+            Object activityManager, Object[] args, long caller) {
+        long own = Binder.clearCallingIdentity();
+        Binder.restoreCallingIdentity(caller);
+        try {
+            module.getInvoker(startService).setType(Invoker.Type.ORIGIN)
+                    .invoke(activityManager, args);
+            log(module, "takeover failed; XiaoAi started instead");
+        } catch (Throwable t) {
+            logError(module, "starting XiaoAi failed", t);
+        } finally {
+            Binder.restoreCallingIdentity(own);
+        }
+    }
+
     /** Third-party apps can start XiaoAi's exported service, but must not open Gemini with it. */
     private static boolean isSystemCaller() throws PackageManager.NameNotFoundException {
         int uid = Binder.getCallingUid();
-        if (uid < Process.FIRST_APPLICATION_UID) return true;
+        if (HookPolicy.appId(uid) < Process.FIRST_APPLICATION_UID) return true;
         Context ctx = HookUtil.systemContext();
         long token = Binder.clearCallingIdentity();
         try {

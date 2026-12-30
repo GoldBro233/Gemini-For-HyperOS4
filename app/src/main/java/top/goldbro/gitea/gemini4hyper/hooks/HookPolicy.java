@@ -45,11 +45,19 @@ final class HookPolicy {
             "HARDWARE", "caiman",
             "FINGERPRINT", "google/caiman/caiman:15/AP3A.241105.008/12485168:user/release-keys");
 
+    private static final int UIDS_PER_USER = 100000;
+
     private HookPolicy() {}
+
+    /** The uid without its user, as in the hidden UserHandle.getAppId(). */
+    static int appId(int uid) {
+        return uid % UIDS_PER_USER;
+    }
 
     /** Prevents unprivileged apps from using the contextual search permission bypass. */
     static boolean isAllowedContextualSearchCaller(int callingUid, String[] callerPackages) {
-        if (callingUid == Process.SYSTEM_UID || callingUid == Process.ROOT_UID) {
+        int appId = appId(callingUid);
+        if (appId == Process.SYSTEM_UID || appId == Process.ROOT_UID) {
             return true;
         }
         if (callerPackages == null) {

@@ -16,7 +16,6 @@ import io.github.libxposed.api.XposedModule;
 /** Reflection, logging and the background thread shared by the hooks. */
 final class HookUtil {
 
-    private static HandlerThread sWorkerThread;
     private static Handler sWorker;
 
     private HookUtil() {}
@@ -24,19 +23,19 @@ final class HookUtil {
     /** Background thread for work that must not block system_server's own threads. */
     static synchronized Handler worker() {
         if (sWorker == null) {
-            sWorkerThread = new HandlerThread("GeminiMi");
-            sWorkerThread.start();
-            sWorker = new Handler(sWorkerThread.getLooper());
+            HandlerThread thread = new HandlerThread("GeminiMi");
+            thread.start();
+            sWorker = new Handler(thread.getLooper());
         }
         return sWorker;
     }
 
+    /**
+     * Ends the thread for a hot reload. The handler stays, so that a hook that still runs has its
+     * post refused instead of starting a new thread that nobody would stop.
+     */
     static synchronized void stopWorker() {
-        if (sWorkerThread != null) {
-            sWorkerThread.quitSafely();
-            sWorkerThread = null;
-            sWorker = null;
-        }
+        if (sWorker != null) sWorker.getLooper().quitSafely();
     }
 
     static Context systemContext() {
