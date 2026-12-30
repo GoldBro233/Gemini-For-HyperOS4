@@ -136,8 +136,10 @@ Circle to Search requested                   （小白条 → 圈定即搜）
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
+设计取舍见 [MINDSETS.md](MINDSETS.md)，反编译和实测依据见 [EVIDENCES.md](EVIDENCES.md)。
+
 发布新版：更新 `app/build.gradle` 里的 `versionCode` 和 `versionName`，再推送签名标签 `v<versionName>`。
-GitHub Actions 会编译正式签名的 APK，并以标签说明作为发布说明创建 Release。
+Gitea 和 GitHub 的 CI 会各自编译正式签名的 APK，并以标签说明作为发布说明创建 Release。
 
 ## 参考与致谢
 
