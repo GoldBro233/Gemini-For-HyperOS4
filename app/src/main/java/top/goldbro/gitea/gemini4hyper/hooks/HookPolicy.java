@@ -1,10 +1,10 @@
-package io.github.fulu2778.geminimi.hooks;
+package top.goldbro.gitea.gemini4hyper.hooks;
 
 import android.content.Intent;
 import android.os.Process;
 
-import io.github.fulu2778.geminimi.Constants;
-import io.github.fulu2778.geminimi.ModuleConfig.NavigationBarAction;
+import top.goldbro.gitea.gemini4hyper.Constants;
+import top.goldbro.gitea.gemini4hyper.ModuleConfig.NavigationBarAction;
 
 import java.util.Map;
 import java.util.Set;

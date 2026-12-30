@@ -1,4 +1,4 @@
-package io.github.fulu2778.geminimi.ui;
+package top.goldbro.gitea.gemini4hyper.ui;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 

@@ -1,10 +1,10 @@
-package io.github.fulu2778.geminimi;
+package top.goldbro.gitea.gemini4hyper;
 
 public final class Constants {
     private Constants() {}
 
     public static final String TAG = "[GeminiMi]";
-    public static final String MODULE_PKG = "io.github.fulu2778.geminimi";
+    public static final String MODULE_PKG = "top.goldbro.gitea.gemini4hyper";
     public static final String PREFS_GROUP = "gemini_for_hyperos4_prefs";
 
     public static final String XIAOAI_PKG            = "com.miui.voiceassist";

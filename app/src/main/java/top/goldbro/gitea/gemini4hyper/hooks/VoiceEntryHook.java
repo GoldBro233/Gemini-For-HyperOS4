@@ -1,8 +1,8 @@
-package io.github.fulu2778.geminimi.hooks;
+package top.goldbro.gitea.gemini4hyper.hooks;
 
-import static io.github.fulu2778.geminimi.hooks.HookUtil.log;
-import static io.github.fulu2778.geminimi.hooks.HookUtil.logError;
-import static io.github.fulu2778.geminimi.hooks.HookUtil.logVerbose;
+import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.log;
+import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.logError;
+import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.logVerbose;
 
 import android.content.ComponentName;
 import android.content.Context;
@@ -13,8 +13,8 @@ import android.os.Binder;
 import android.os.Process;
 import android.os.SystemClock;
 
-import io.github.fulu2778.geminimi.Constants;
-import io.github.fulu2778.geminimi.ModuleConfig;
+import top.goldbro.gitea.gemini4hyper.Constants;
+import top.goldbro.gitea.gemini4hyper.ModuleConfig;
 
 import java.lang.reflect.Method;
 

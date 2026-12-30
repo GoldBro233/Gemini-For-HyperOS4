@@ -1,16 +1,16 @@
-package io.github.fulu2778.geminimi.hooks;
+package top.goldbro.gitea.gemini4hyper.hooks;
 
-import static io.github.fulu2778.geminimi.hooks.HookUtil.findMethod;
-import static io.github.fulu2778.geminimi.hooks.HookUtil.log;
-import static io.github.fulu2778.geminimi.hooks.HookUtil.logError;
+import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.findMethod;
+import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.log;
+import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.logError;
 
 import android.annotation.SuppressLint;
 import android.os.Binder;
 import android.os.IBinder;
 
-import io.github.fulu2778.geminimi.AssistBridgeClient;
-import io.github.fulu2778.geminimi.Constants;
-import io.github.fulu2778.geminimi.ModuleConfig;
+import top.goldbro.gitea.gemini4hyper.AssistBridgeClient;
+import top.goldbro.gitea.gemini4hyper.Constants;
+import top.goldbro.gitea.gemini4hyper.ModuleConfig;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;

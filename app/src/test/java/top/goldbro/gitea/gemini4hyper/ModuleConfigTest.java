@@ -1,8 +1,8 @@
-package io.github.fulu2778.geminimi;
+package top.goldbro.gitea.gemini4hyper;
 
 import static org.junit.Assert.assertEquals;
 
-import io.github.fulu2778.geminimi.ModuleConfig.NavigationBarAction;
+import top.goldbro.gitea.gemini4hyper.ModuleConfig.NavigationBarAction;
 
 import org.junit.Test;
 

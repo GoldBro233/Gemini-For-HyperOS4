@@ -1,4 +1,4 @@
-package io.github.fulu2778.geminimi;
+package top.goldbro.gitea.gemini4hyper;
 
 import android.os.Bundle;
 import android.os.IBinder;
