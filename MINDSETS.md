@@ -84,8 +84,8 @@
 
 ### 4. libxposed API 102 热重载与跨进程通信设计
 - **多进程热重载完备性（`HookEntry`）**：
-  - `onHotReloading` 中停止后台 `HandlerThread` 并注销配置监听，将进程身份、包名、`ClassLoader` 和 `SettingsProvider` 的子 `ClassLoader` 装入纯 JDK `HashMap`（避免自定义类跨热重载 ClassLoader 强转失败）交给 `SavedInstanceState`。
-  - `onHotReloaded` 先 unhook 全部旧句柄，跳过 `BootClassLoader` 恢复目标 `ClassLoader`，再按当前进程（`system_server` / Google App）分别重装。
+  - `onHotReloading` 中停止后台 `HandlerThread` 并注销配置监听，将进程身份、包名和目标 `ClassLoader` 装入纯 JDK `HashMap`（避免自定义类跨热重载 ClassLoader 强转失败）交给 `SavedInstanceState`。
+  - `onHotReloaded` 先 unhook 全部旧句柄，跳过 `BootClassLoader` 恢复目标 `ClassLoader`，再按当前进程（`system_server` / Google App）分别重装。`SettingsProvider` 的 `ClassLoader` 不需要保存，重装时由 `ConfigSync` 重新获取。
 - **`XposedService` 生命周期与冻结进程适配**：
   - `XposedServiceHelper.registerListener()` 首次分发后会清空内部缓存；通过进程级单例 `XposedServiceBridge` 一次性注册并缓存 `XposedService`，确保 Activity 旋转或重开后依然能立刻拿到活跃服务。
   - HyperOS 墓碑（`GreezeManager`）常会冻结后台 Google App 进程；「重新加载模块」加入 3 秒超时保护，避免 UI 按钮被冻结进程无限挂起，并清晰提示冻结进程将在下次唤醒时生效。
@@ -110,7 +110,7 @@
 | 电源键一次长按在 2–11ms 内触发两次 | 自定义 500ms 计时器与 MIUI 原生 `PowerKeyRule` 并发撞线 | 去掉自建计时器，直接改写 `PowerKeyRule` |
 | 小爱进程反复崩溃 | 在 `onStartCommand` 拦截前台服务，通知一直没有建立 | 改在 `ActivityManagerService.startService` 分流 |
 | `Build.*` 伪装静默失败 `0/7` | Android 17 封锁 `Field.accessFlags`，且 ART 的 `Unsafe.objectFieldOffset` 拒绝静态字段 | 通过 `Field.getOffset()` 获取静态槽位偏移，再用 `Unsafe.putObject(declaringClass, offset, value)` 写入，实测 `7/7` |
-| 启动时报 `ClassNotFoundException: SettingsProvider` | `SettingsProvider` 运行在 `system_server` 内但归属 `com.android.providers.settings` 独立子 `ClassLoader` | 改为在 `onPackageLoaded` 监听 `com.android.providers.settings` 时挂钩，并纳入热重载状态保存 |
+| 启动时报 `ClassNotFoundException: SettingsProvider` | `SettingsProvider` 运行在 `system_server` 内但归属 `com.android.providers.settings` 独立子 `ClassLoader` | 系统服务启动后，从 `ServiceManager` 里 `settings` 服务对象的类上取它的 `ClassLoader` 再挂钩（`ConfigSync.installSettingsGuard`）；它不会触发 `onPackageLoaded` |
 | App 内自测触发报 `hiddenapi ... api=blocked` | 非特权 App 进程反射调用隐藏 AIDL 代理被系统拦截 | 改为公开 `IBinder.transact(0x5F474D49)` 经由 `system_server` 认证桥接执行 |
 | 「一键热重载」按钮卡住 28 秒 | Google App 进程被 HyperOS `GreezeManager` 冻结，直到下次唤醒才处理热重载回调 | 增加 3 秒超时兜底并给出清晰的冻结进程生效提示 |
 
