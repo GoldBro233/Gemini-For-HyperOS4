@@ -12,15 +12,15 @@ adb logcat -d | grep GeminiMi
 
 ### 1. 重启（最重要）
 
-到目前为止只测过热重载，开机时的安装流程没有跑过。
+开机安装流程已跑通，剩下的项还没测。
 
-- [ ] 重启并解锁后，等 1 分钟，长按电源键弹出 Gemini
+- [x] 重启并解锁后，长按电源键弹出 Gemini
 - [ ] 长按小白条弹出 Gemini
-- [ ] 设置页状态卡显示「运行正常」
-- [ ] 日志里有 `settings guard installed`，没有 `failed` 或 `not found`
+- [x] 设置页状态卡显示「运行正常」
+- [x] 日志里有 `settings guard installed`，没有 `failed` 或 `not found`
 - [ ] 重启后**第一次解锁前**长按电源键：不死机、不重启，按住 3 秒仍能打开电源菜单
 - [ ] 关闭「启用模块」后重启：长按电源键是系统电源菜单，小白条打开小爱
-- [ ] 重新打开「启用模块」：不重启就恢复 Gemini
+- [x] 重新打开「启用模块」：不重启就恢复 Gemini
 
 ### 2. 电源键的其他用法
 
@@ -60,8 +60,8 @@ adb logcat -d | grep GeminiMi
 - [ ] 全屏视频、横屏、游戏里长按电源键和小白条
 - [ ] 通话中、相机中长按电源键
 - [ ] 双击小白条：系统里它和长按共用同一个入口，预计会打开所选功能
-- [ ] Gemini 弹出后马上关闭，或马上熄屏：不会自己再弹出来
-- [ ] 停用 Google App 后长按小白条：打开小爱，日志里有 `takeover failed; XiaoAi started instead`
+- [x] Gemini 弹出后马上关闭，或马上熄屏：模块不会补发
+- [x] 用 `cmd voiceinteraction disable true` 让唤起失败，再模拟耳机入口：打开小爱，日志里有 `takeover failed; XiaoAi started instead`（测完用 `disable false` 恢复）
 - [ ] 分屏或小窗时长按小白条
 
 ### 6. 设置页
@@ -70,7 +70,7 @@ adb logcat -d | grep GeminiMi
 - [ ] 「唤起 Gemini 时震动」打开后有震动
 - [ ] 「隐藏桌面图标」：图标消失，仍能从 LSPosed 打开设置，再关闭后图标恢复
 - [ ] 浅色模式和英文界面显示正常
-- [ ] 关闭再打开「启用模块」：状态卡一直是绿色，不会停在「需要处理」
+- [x] 关闭再打开「启用模块」：状态卡一直是绿色，不会停在「需要处理」
 - [ ] 只保留小白条的 Gemini，关闭电源键和耳机两项：小白条仍能弹出
 
 ### 7. 锁屏隐私
@@ -86,7 +86,7 @@ adb logcat -d | grep GeminiMi
 - [ ] 从旧包名 `io.github.fulu2778.geminimi` 迁移：按 README 步骤操作后，新模块正常工作，关闭「启用模块」能恢复原来的助手
 - [ ] 正式签名包能安装并正常工作（签名和调试包不同，需要先卸载调试包；卸载前先关闭「启用模块」）
 - [x] CI 构建通过
-- [ ] 全新安装：LSPosed 推荐作用域只有 `system` 和 Google App
+- [x] 全新安装：LSPosed 推荐作用域只有 `system` 和 Google App
 
 ## 四、需要其他设备
 
