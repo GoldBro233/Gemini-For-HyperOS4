@@ -11,6 +11,7 @@
     <string name="status_inactive_desc">Enable this module and its recommended scope in LSPosed, then restart your phone.</string>
     <string name="status_prefs_error">Can\'t read settings</string>
     <string name="problem_scope">Missing from the LSPosed scope:\n%1$s</string>
+    <string name="problem_not_loaded">The system has not loaded this version of the module yet. Restart your phone.</string>
     <string name="problem_no_google_app">The Google app is not installed.</string>
     <string name="problem_assistant">Google is not the default assistant. Restart your phone, or turn the module off and on again.</string>
 

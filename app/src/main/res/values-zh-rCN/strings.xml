@@ -11,6 +11,7 @@
     <string name="status_inactive_desc">请在 LSPosed 中启用本模块和推荐的作用域，然后重启手机。</string>
     <string name="status_prefs_error">无法读取设置</string>
     <string name="problem_scope">LSPosed 作用域缺少：\n%1$s</string>
+    <string name="problem_not_loaded">系统还没有加载当前版本的模块，请重启手机。</string>
     <string name="problem_no_google_app">没有安装 Google App。</string>
     <string name="problem_assistant">系统默认助手不是 Google。请重启手机，或关闭再打开“启用模块”。</string>
 

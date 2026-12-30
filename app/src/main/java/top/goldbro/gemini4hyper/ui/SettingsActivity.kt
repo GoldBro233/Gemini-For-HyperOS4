@@ -7,6 +7,7 @@ import android.database.ContentObserver
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -56,6 +57,7 @@ import top.goldbro.gemini4hyper.Constants
 import top.goldbro.gemini4hyper.ModuleConfig
 import top.goldbro.gemini4hyper.ModuleConfig.NavigationBarAction
 import top.goldbro.gemini4hyper.R
+import io.github.libxposed.service.HookedTarget
 import io.github.libxposed.service.XposedService
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -146,13 +148,17 @@ class SettingsActivity : ComponentActivity() {
     internal fun findProblems(service: XposedService, needsGoogleAssistant: Boolean): List<String> {
         val problems = mutableListOf<String>()
         val missing = Constants.REQUIRED_SCOPE.toSet() - service.scope.toSet()
+        val loaded = runsInSystemServer(service)
         if (missing.isNotEmpty()) {
             problems += getString(R.string.problem_scope, missing.joinToString("\n"))
+        } else if (!loaded) {
+            problems += getString(R.string.problem_not_loaded)
         }
         if (googleAppVersion() == null) {
             problems += getString(R.string.problem_no_google_app)
         }
-        if (needsGoogleAssistant) {
+        // system_server is what switches the assistant, so before it loads the module this is no news.
+        if (needsGoogleAssistant && loaded) {
             val assistant = Settings.Secure.getString(contentResolver, Constants.SECURE_VOICE_INTERACT)
             if (assistant != Constants.GSB_ASSIST_SERVICE) {
                 problems += getString(R.string.problem_assistant)
@@ -160,6 +166,13 @@ class SettingsActivity : ComponentActivity() {
         }
         return problems
     }
+
+    /** False from installing the module until the restart that loads it into system_server. */
+    private fun runsInSystemServer(service: XposedService): Boolean =
+        service.runningTargets.any {
+            it.uid == Process.SYSTEM_UID &&
+                (it.state == HookedTarget.State.UP_TO_DATE || it.state == HookedTarget.State.RELOADING)
+        }
 
     /** Whether the phone uses gestures, with a gesture line, rather than navigation buttons. */
     internal fun usesGestureNavigation(): Boolean =
