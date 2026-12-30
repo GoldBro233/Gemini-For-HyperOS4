@@ -1,12 +1,12 @@
-package top.goldbro.gitea.gemini4hyper.hooks;
+package top.goldbro.gemini4hyper.hooks;
 
 import android.content.Context;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
 
-import top.goldbro.gitea.gemini4hyper.Constants;
-import top.goldbro.gitea.gemini4hyper.ModuleConfig;
+import top.goldbro.gemini4hyper.Constants;
+import top.goldbro.gemini4hyper.ModuleConfig;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;

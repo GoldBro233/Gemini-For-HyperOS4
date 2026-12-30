@@ -1,8 +1,8 @@
-package top.goldbro.gitea.gemini4hyper;
+package top.goldbro.gemini4hyper;
 
 import static org.junit.Assert.assertEquals;
 
-import top.goldbro.gitea.gemini4hyper.ModuleConfig.NavigationBarAction;
+import top.goldbro.gemini4hyper.ModuleConfig.NavigationBarAction;
 
 import org.junit.Test;
 

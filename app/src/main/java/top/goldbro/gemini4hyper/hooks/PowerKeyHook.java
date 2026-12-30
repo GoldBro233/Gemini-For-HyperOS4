@@ -1,13 +1,13 @@
-package top.goldbro.gitea.gemini4hyper.hooks;
+package top.goldbro.gemini4hyper.hooks;
 
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.getField;
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.log;
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.logError;
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.logVerbose;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.getField;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.log;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.logError;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.logVerbose;
 
 import android.content.Context;
 
-import top.goldbro.gitea.gemini4hyper.ModuleConfig;
+import top.goldbro.gemini4hyper.ModuleConfig;
 
 import java.lang.reflect.Method;
 

@@ -11,7 +11,7 @@ def hasReleaseSigning = [signingStoreFile, signingStorePassword, signingKeyAlias
                          signingKeyPassword].every { it != null && !it.isEmpty() }
 
 android {
-    namespace 'top.goldbro.gitea.gemini4hyper'
+    namespace 'top.goldbro.gemini4hyper'
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -20,7 +20,7 @@ android {
     buildToolsVersion '37.0.0'
 
     defaultConfig {
-        applicationId "top.goldbro.gitea.gemini4hyper"
+        applicationId "top.goldbro.gemini4hyper"
         minSdk 35
         targetSdk 37
         versionCode 20261200

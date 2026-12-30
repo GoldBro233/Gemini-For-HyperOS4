@@ -1,10 +1,10 @@
-package top.goldbro.gitea.gemini4hyper.hooks;
+package top.goldbro.gemini4hyper.hooks;
 
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.findMethod;
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.getField;
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.log;
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.logError;
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.setField;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.findMethod;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.getField;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.log;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.logError;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.setField;
 
 import android.annotation.SuppressLint;
 import android.app.ActivityManager;
@@ -23,9 +23,9 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
 
-import top.goldbro.gitea.gemini4hyper.AssistBridgeClient;
-import top.goldbro.gitea.gemini4hyper.Constants;
-import top.goldbro.gitea.gemini4hyper.ModuleConfig;
+import top.goldbro.gemini4hyper.AssistBridgeClient;
+import top.goldbro.gemini4hyper.Constants;
+import top.goldbro.gemini4hyper.ModuleConfig;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;

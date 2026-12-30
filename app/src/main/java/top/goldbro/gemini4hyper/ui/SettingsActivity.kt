@@ -1,4 +1,4 @@
-package top.goldbro.gitea.gemini4hyper.ui
+package top.goldbro.gemini4hyper.ui
 
 import android.content.ComponentName
 import android.content.SharedPreferences
@@ -51,11 +51,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import top.goldbro.gitea.gemini4hyper.AssistBridgeClient
-import top.goldbro.gitea.gemini4hyper.Constants
-import top.goldbro.gitea.gemini4hyper.ModuleConfig
-import top.goldbro.gitea.gemini4hyper.ModuleConfig.NavigationBarAction
-import top.goldbro.gitea.gemini4hyper.R
+import top.goldbro.gemini4hyper.AssistBridgeClient
+import top.goldbro.gemini4hyper.Constants
+import top.goldbro.gemini4hyper.ModuleConfig
+import top.goldbro.gemini4hyper.ModuleConfig.NavigationBarAction
+import top.goldbro.gemini4hyper.R
 import io.github.libxposed.service.XposedService
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -93,7 +93,7 @@ class SettingsActivity : ComponentActivity() {
     companion object {
         private const val HOT_RELOAD_TIMEOUT_MS = 3000L
         private const val LAUNCHER_ALIAS_CLASS =
-            "top.goldbro.gitea.gemini4hyper.ui.SettingsLauncherAlias"
+            "top.goldbro.gemini4hyper.ui.SettingsLauncherAlias"
         /** Home key functions that HyperOS runs by starting XiaoAi. */
         private val XIAOAI_HOME_KEY_FUNCTIONS =
             setOf("launch_voice_assistant", "launch_xiaoai_screen_identification")

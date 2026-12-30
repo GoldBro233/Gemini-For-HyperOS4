@@ -1,4 +1,4 @@
-package top.goldbro.gitea.gemini4hyper;
+package top.goldbro.gemini4hyper;
 
 import android.content.SharedPreferences;
 

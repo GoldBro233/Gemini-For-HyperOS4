@@ -1,4 +1,4 @@
-package top.goldbro.gitea.gemini4hyper.hooks;
+package top.goldbro.gemini4hyper.hooks;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -7,9 +7,9 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Intent;
 
-import top.goldbro.gitea.gemini4hyper.Constants;
-import top.goldbro.gitea.gemini4hyper.ModuleConfig.NavigationBarAction;
-import top.goldbro.gitea.gemini4hyper.hooks.HookPolicy.VoiceIntentRoute;
+import top.goldbro.gemini4hyper.Constants;
+import top.goldbro.gemini4hyper.ModuleConfig.NavigationBarAction;
+import top.goldbro.gemini4hyper.hooks.HookPolicy.VoiceIntentRoute;
 
 import org.junit.Test;
 

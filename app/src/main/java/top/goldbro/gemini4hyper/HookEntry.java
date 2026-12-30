@@ -1,12 +1,12 @@
-package top.goldbro.gitea.gemini4hyper;
+package top.goldbro.gemini4hyper;
 
 import android.util.Log;
 
-import top.goldbro.gitea.gemini4hyper.hooks.CircleToSearchHooker;
-import top.goldbro.gitea.gemini4hyper.hooks.ConfigSync;
-import top.goldbro.gitea.gemini4hyper.hooks.GeminiLauncher;
-import top.goldbro.gitea.gemini4hyper.hooks.PowerKeyHook;
-import top.goldbro.gitea.gemini4hyper.hooks.VoiceEntryHook;
+import top.goldbro.gemini4hyper.hooks.CircleToSearchHooker;
+import top.goldbro.gemini4hyper.hooks.ConfigSync;
+import top.goldbro.gemini4hyper.hooks.GeminiLauncher;
+import top.goldbro.gemini4hyper.hooks.PowerKeyHook;
+import top.goldbro.gemini4hyper.hooks.VoiceEntryHook;
 
 import java.util.HashMap;
 import java.util.List;

@@ -1,7 +1,7 @@
-package top.goldbro.gitea.gemini4hyper.hooks;
+package top.goldbro.gemini4hyper.hooks;
 
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.log;
-import static top.goldbro.gitea.gemini4hyper.hooks.HookUtil.logError;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.log;
+import static top.goldbro.gemini4hyper.hooks.HookUtil.logError;
 
 import android.app.ActivityManager;
 import android.content.ContentResolver;
@@ -11,9 +11,9 @@ import android.os.Process;
 import android.provider.Settings;
 import android.util.AtomicFile;
 
-import top.goldbro.gitea.gemini4hyper.AssistBridgeClient;
-import top.goldbro.gitea.gemini4hyper.Constants;
-import top.goldbro.gitea.gemini4hyper.ModuleConfig;
+import top.goldbro.gemini4hyper.AssistBridgeClient;
+import top.goldbro.gemini4hyper.Constants;
+import top.goldbro.gemini4hyper.ModuleConfig;
 
 import java.io.File;
 import java.io.FileOutputStream;

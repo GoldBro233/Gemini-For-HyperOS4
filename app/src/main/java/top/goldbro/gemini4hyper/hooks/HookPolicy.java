@@ -1,10 +1,10 @@
-package top.goldbro.gitea.gemini4hyper.hooks;
+package top.goldbro.gemini4hyper.hooks;
 
 import android.content.Intent;
 import android.os.Process;
 
-import top.goldbro.gitea.gemini4hyper.Constants;
-import top.goldbro.gitea.gemini4hyper.ModuleConfig.NavigationBarAction;
+import top.goldbro.gemini4hyper.Constants;
+import top.goldbro.gemini4hyper.ModuleConfig.NavigationBarAction;
 
 import java.util.Map;
 import java.util.Set;

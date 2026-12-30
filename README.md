@@ -6,7 +6,7 @@
 - **长按小白条（手势导航条）** → 唤起 **Gemini** 或 **Circle to Search（圈定即搜）**
 
 基于 **libxposed API 102**（新 LSPosed 接口），支持热重载，方便在真机上迭代调试。
-本模块以 `top.goldbro.gitea.gemini4hyper` 发布，版本号采用 CalVer（`YYYY.MM.MICRO`）。
+本模块以 `top.goldbro.gemini4hyper` 发布，版本号采用 CalVer（`YYYY.MM.MICRO`）。
 
 ## 功能
 
@@ -42,7 +42,7 @@
 
 ## 安装
 
-1. 安装 APK：`top.goldbro.gitea.gemini4hyper`
+1. 安装 APK：`top.goldbro.gemini4hyper`
 2. 在 LSPosed 中启用模块 **Gemini For HyperOS4**
 3. 作用域勾选：
 
@@ -55,9 +55,9 @@
 
 ## 从旧包名迁移
 
-旧版（`io.github.fulu2778.geminimi`）和新版是两个不同的应用，不能覆盖安装，设置也不会保留：
+旧版（`io.github.fulu2778.geminimi`，以及 2026.12.0 的 `top.goldbro.gitea.gemini4hyper`）和新版是不同的应用，不能覆盖安装，设置也不会保留：
 
-1. 在旧版设置页关闭「启用模块」，再卸载旧版。两个版本不要同时启用。
+1. 在旧版设置页关闭「启用模块」，再卸载旧版。新旧版本不要同时启用。
 2. 按上面的步骤安装并启用新版，然后重启。
 
 ## 卸载或停用

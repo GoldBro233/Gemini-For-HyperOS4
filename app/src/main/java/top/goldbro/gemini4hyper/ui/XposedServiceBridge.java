@@ -1,4 +1,4 @@
-package top.goldbro.gitea.gemini4hyper.ui;
+package top.goldbro.gemini4hyper.ui;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 
