@@ -1,0 +1,78 @@
+name: Release
+
+# Runs on Gitea; .github/workflows is for the GitHub mirror.
+on:
+  push:
+    tags: ['v*']
+  # Builds and signs without publishing.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SDK_TOOLS: commandlinetools-linux-17093898_latest.zip
+  SDK_TOOLS_SHA1: 004febf4fc1c08a429c3a8bb9811ce5b48c69652
+  APK: Gemini-For-HyperOS4-${{ github.ref_name }}.apk
+
+defaults:
+  run:
+    shell: bash # enables pipefail
+
+jobs:
+  release:
+    runs-on: home
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches versionName
+        if: github.ref_type == 'tag'
+        run: grep -qF "versionName \"${GITHUB_REF_NAME#v}\"" app/build.gradle
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install the Android SDK
+        run: |
+          curl -fsSL --retry 3 -o /tmp/tools.zip "https://dl.google.com/android/repository/$SDK_TOOLS"
+          echo "$SDK_TOOLS_SHA1  /tmp/tools.zip" | sha1sum --check
+          unzip -q /tmp/tools.zip -d /tmp/tools
+          export ANDROID_HOME=/opt/android-sdk
+          echo "ANDROID_HOME=$ANDROID_HOME" >>"$GITHUB_ENV"
+          sdkmanager=/tmp/tools/cmdline-tools/bin/sdkmanager
+          (yes || true) | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-37.2' 'build-tools;37.0.0' >/dev/null
+
+      - run: ./gradlew testDebugUnitTest lintRelease
+
+      - name: Build the signed APK
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_FILE: /tmp/release.p12
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          base64 --decode <<<"$SIGNING_KEYSTORE_BASE64" >"$SIGNING_STORE_FILE"
+          ./gradlew assembleRelease
+          rm "$SIGNING_STORE_FILE"
+          mv app/build/outputs/apk/release/app-release.apk "$APK"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
+
+      - name: Publish the release, with the tag message as its notes
+        if: github.ref_type == 'tag'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
+          call() { curl -fsS -H "Authorization: token $TOKEN" "$@"; }
+          notes=$(git tag --list "$GITHUB_REF_NAME" --format='%(contents:body)')
+          id=$(jq -n --arg tag "$GITHUB_REF_NAME" --arg notes "$notes" \
+            '{tag_name: $tag, name: $tag, body: $notes, draft: true}' |
+            call -H 'Content-Type: application/json' -d @- "$api" | jq -er .id)
+          call -F "attachment=@$APK" "$api/$id/assets?name=$APK" >/dev/null
+          # Publish only once the APK is attached.
+          call -X PATCH -H 'Content-Type: application/json' -d '{"draft": false}' "$api/$id" | jq -r .html_url

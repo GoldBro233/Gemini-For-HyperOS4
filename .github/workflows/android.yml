@@ -14,11 +14,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Gitea reads this file too; only the GitHub mirror has runners.
+# Runs on the GitHub mirror; Gitea uses .gitea/workflows instead.
 # The runner image ships SDK platform 37.2 and build-tools 37.0.0.
 jobs:
   build:
-    if: github.server_url == 'https://github.com' && github.ref_type == 'branch'
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -33,7 +33,7 @@ jobs:
       - run: ./gradlew testDebugUnitTest lintRelease assembleRelease
 
   release:
-    if: github.server_url == 'https://github.com' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
