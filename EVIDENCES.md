@@ -162,6 +162,10 @@ public void thawUidAsync(final int uid, int caller, final String reason) {
 
 `services.jar`，`com.android.server.pm.ComputerEngine.getPackagesForUidInternalBody`：没有符合条件的包时返回 `null`。共享 UID 的结果经过 `ArrayUtils.trimToSize`，长度为 0 时也返回 `null`。因此判断过 `null` 之后可以直接取 `packages[0]`。
 
+### E14. 语音唤醒怎样启动小爱
+
+`com.miui.voicetrigger` 10.0.23.0（`/product/app/VoiceTrigger/VoiceTrigger.apk`）：识别到唤醒词后，用 `startForegroundService` 发出 `ACTION_VOICE_TRIGGER_START_VOICEASSIST`。小爱声明支持时目标是 `PermissionVoiceService`，否则是 `VoiceService`。识别前的 `ACTION_PRE_WAKEUP_NOTIFY` 只是预热。语音唤醒的开关是 `global_voice_trigger_enabled`，由这个应用自己管理。
+
 ---
 
 ## 二、真机测量
@@ -208,3 +212,9 @@ Android 17 上，`Unsafe.objectFieldOffset` 拒绝静态字段，`Field.accessFl
 ### M8. 首次安装后没有重启
 
 LSPosed 服务可用，作用域也正确，但 `system_server` 没有加载模块。`XposedService.getRunningTargets()` 里没有状态正常的系统进程，设置页据此提示重启。
+
+### M9. 「小爱同学」语音唤醒
+
+- 对着手机说「小爱同学」，Gemini 没有弹出，日志里也没有任何小爱启动请求。当时语音唤醒是关闭的：`global_voice_trigger_enabled` 和 `voice_trigger_enabled` 都是 0，写入者是 `com.miui.voicetrigger`。
+- 锁屏熄屏时用命令发出 E14 里的启动请求，模块接管并弹出了 Gemini。
+- 开启语音唤醒后的真人测试还没有做。
