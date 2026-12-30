@@ -158,6 +158,10 @@ public void thawUidAsync(final int uid, int caller, final String reason) {
 
 `ProcessList.getRunningAppProcessesLOSP` 只在没有一个进程符合条件时返回 `null`。`system_server` 自己就在列表里，每一项的包名数组也总会填好。
 
+### E13. `getPackagesForUid()` 不会返回空数组
+
+`services.jar`，`com.android.server.pm.ComputerEngine.getPackagesForUidInternalBody`：没有符合条件的包时返回 `null`。共享 UID 的结果经过 `ArrayUtils.trimToSize`，长度为 0 时也返回 `null`。因此判断过 `null` 之后可以直接取 `packages[0]`。
+
 ---
 
 ## 二、真机测量
