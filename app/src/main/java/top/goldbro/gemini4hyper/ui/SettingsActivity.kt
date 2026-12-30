@@ -639,6 +639,8 @@ private fun rememberAssistantChangeCount(activity: SettingsActivity): Int {
     return count
 }
 
+private class ModuleStatus(val framework: String, val problems: List<String>)
+
 /** How long system_server gets to switch the assistant before a wrong one counts as a problem. */
 private const val ASSISTANT_SWITCH_MS = 1000L
 
@@ -652,19 +654,30 @@ private fun StatusCard(
 ) {
     val resumeCount = rememberResumeCount()
     val assistantChangeCount = rememberAssistantChangeCount(activity)
+    // Off takes effect at once, so that turning it back on right away waits again.
     val geminiSettled by produceState(config.geminiEnabled, config.geminiEnabled) {
-        delay(ASSISTANT_SWITCH_MS)
+        if (config.geminiEnabled) delay(ASSISTANT_SWITCH_MS)
         value = config.geminiEnabled
     }
     val needsGoogleAssistant = config.geminiEnabled && geminiSettled
-    val problems = remember(service, needsGoogleAssistant, resumeCount, assistantChangeCount) {
-        service?.let { activity.findProblems(it, needsGoogleAssistant) }.orEmpty()
+    val status = remember(service, needsGoogleAssistant, resumeCount, assistantChangeCount) {
+        try {
+            service?.let {
+                ModuleStatus(
+                    "${it.frameworkName} ${it.frameworkVersion}",
+                    activity.findProblems(it, needsGoogleAssistant)
+                )
+            }
+        } catch (_: XposedService.ServiceException) {
+            // LSPosed went away before onServiceDied reported it.
+            null
+        }
     }
 
     val ok = if (isDark) Color(0xFF36D167) else Color(0xFF26A44E)
     val warning = if (isDark) Color(0xFFFFB21D) else Color(0xFFC38000)
     val (color, title, detail) = when {
-        service == null -> Triple(
+        status == null -> Triple(
             warning,
             stringResource(R.string.status_inactive),
             stringResource(R.string.status_inactive_desc)
@@ -675,15 +688,15 @@ private fun StatusCard(
             stringResource(R.string.status_disabled),
             stringResource(R.string.status_disabled_desc)
         )
-        problems.isNotEmpty() -> Triple(
-            warning, stringResource(R.string.status_problem), problems.joinToString("\n")
+        status.problems.isNotEmpty() -> Triple(
+            warning, stringResource(R.string.status_problem), status.problems.joinToString("\n")
         )
         else -> Triple(
             ok,
             stringResource(R.string.status_ok),
             stringResource(
                 R.string.status_ok_desc,
-                "${service.frameworkName} ${service.frameworkVersion}",
+                status.framework,
                 activity.googleAppVersion().orEmpty()
             )
         )

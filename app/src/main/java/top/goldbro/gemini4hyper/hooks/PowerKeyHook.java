@@ -98,7 +98,7 @@ public final class PowerKeyHook {
         }
     }
 
-    /** Keeps the release of the key from turning the screen off. */
+    /** The original rule does this too, before it acts on a long press. */
     private static void markPowerKeyHandled(Object rule) throws ReflectiveOperationException {
         Object policy = getField(rule, "mWindowManagerPolicy");
         HookUtil.findMethod(policy.getClass(), "setPowerKeyHandled", boolean.class).invoke(policy, true);
