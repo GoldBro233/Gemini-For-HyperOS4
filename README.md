@@ -6,7 +6,7 @@
 - **长按小白条（手势导航条）** → 唤起 **Gemini** 或 **Circle to Search（圈定即搜）**
 
 基于 **libxposed API 102**（新 LSPosed 接口），支持热重载，方便在真机上迭代调试。
-本模块以 `top.goldbro.gemini4hyper` 发布，版本号采用 CalVer（`YYYY.MM.MICRO`）。
+本模块以 `top.goldbro.gemini4hyper` 发布，版本号采用 CalVer（`YYYY.MM.DD_N`，N 是当天第几版）。
 
 ## 功能
 

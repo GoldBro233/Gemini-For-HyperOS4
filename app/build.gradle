@@ -23,8 +23,9 @@ android {
         applicationId "top.goldbro.gemini4hyper"
         minSdk 35
         targetSdk 37
-        versionCode 20261200
-        versionName "2026.12.0"
+        // YYYY.MM.DD_N, where N counts the releases of that day; the code is YYMMDDNN.
+        versionCode 26123001
+        versionName "2026.12.30_1"
     }
 
     if (hasReleaseSigning) {
@@ -40,6 +41,9 @@ android {
 
     buildTypes {
         release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
             }
