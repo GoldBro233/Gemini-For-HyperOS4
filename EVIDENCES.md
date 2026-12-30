@@ -4,7 +4,7 @@
 
 ## 样本
 
-全部来自同一台小米 15 Ultra（`25019PNF3C`），系统 `OS4.0.5.0.XOACNXM`，Android 17。换机型或换系统版本后需要重新核对。
+逐条分析的样本来自同一台小米 15 Ultra（`25019PNF3C`），系统 `OS4.0.5.0.XOACNXM`，Android 17。其他机型的核对见[第二节](#二其他机型的静态核对)。
 
 | 文件 | 版本 | SHA-256 前 16 位 |
 |---|---|---|
@@ -166,9 +166,50 @@ public void thawUidAsync(final int uid, int caller, final String reason) {
 
 `com.miui.voicetrigger` 10.0.23.0（`/product/app/VoiceTrigger/VoiceTrigger.apk`）：识别到唤醒词后，用 `startForegroundService` 发出 `ACTION_VOICE_TRIGGER_START_VOICEASSIST`。小爱声明支持时目标是 `PermissionVoiceService`，否则是 `VoiceService`。识别前的 `ACTION_PRE_WAKEUP_NOTIFY` 只是预热。语音唤醒的开关是 `global_voice_trigger_enabled`，由这个应用自己管理。
 
+### E15. 小爱的其他功能也用 `ACTION_ASSIST`
+
+`voice_assist_start_from_key` 是来源，`voice_assist_function_key` 是指定的功能。下面这些请求不是唤起助手，小爱收到后会记下当前屏幕或识屏：
+
+| 来源 | 功能 | 触发方式 |
+|---|---|---|
+| `three_gesture_up` | 无 | 三指上滑，功能为“小爱记忆”（`launch_ai_memory`） |
+| `click_mi_ai_key` | 无 | AI 键，功能为“小爱记忆” |
+| `shortcut_key` | `xiaoai_memory_screen` | 长按快捷键（`ShortcutKeyRule`） |
+| `two_gesture_long_press` | `start_screen_recognition` | 双指长按，小爱识屏 |
+
+- 小爱 `VoiceService` 里，前三种来源都走 `triggerMemoryWithScreenshot`；`favorite_auto_sync` 也一样，但没有找到谁发出它。
+- 新机型的 `ShortCutActionsUtils` 会换算 AI 键的来源：记忆一律用 `click_mi_ai_key`，唤起助手一律用 `long_press_mi_ai_key`，与实际按法无关。
+- 长按主屏幕键同样带 `start_screen_recognition`，由小白条的三选一决定。
+
+### E16. 旧 AI 键按下和松开各发一次
+
+`miui-services.jar`，`BaseMiuiPhoneWindowManager.interceptKeyBeforeQueueingInternal`：国行系统收到按键 689 时，按下和松开都会以来源 `ai_key` 启动小爱，`key_action` 是按键动作（0 为按下，1 为松开）。新的 AI 键是 690，走 `MiAiKeyRule`，没有这个问题。
+
 ---
 
-## 二、真机测量
+## 二、其他机型的静态核对
+
+从官方卡刷包里取出 `services.jar`、`miui-services.jar` 和 `SettingsProvider.apk`，检查模块用到的类、方法、字段和参数，再逐条比较关键方法的字节码。比较时忽略跳转地址、资源编号和匿名类编号。
+
+- **范围**：91 个 HyperOS 4 包，覆盖 102 个机型名称，版本从 4.0.1.0 到 4.0.37.0。国行 59 个，国际版 31 个，印度版 1 个，全部是 Android 17。包括折叠屏，以及高通、联发科和玄戒平台。
+- **结果**：91 个包都没有缺少或改动模块需要的方法和字段。电源键的四个方法、语音会话、圈定即搜、解冻、`startService` 和设置写入的字节码与 15 Ultra 相同。
+- **样本确实不同**：`services.jar` 有 60 种，`miui-services.jar` 有 65 种。
+
+和模块有关的代码里，只发现这些差异：
+
+| 差异 | 涉及 | 影响 |
+|---|---|---|
+| 新的 AI 键规则 `MiAiKeyRuleV2`，可以自选功能 | 11 个包，如小米 18、REDMI Note 18 系列 | 来源会换算，见 [E15](#e15-小爱的其他功能也用-action_assist) |
+| `MiAiKeyRule` 的版本检查和默认功能 | 多数包 | 不影响请求的格式 |
+| `PowerKeyRule.triggerLongPress` 的引导条件 | 10 个包，如小米 18 Pro | 模块不调用它 |
+
+桌面另外查了 10 个机型（低端、折叠屏和旗舰），都是同一套 Flutter 和 Rust 结构，都含有来源 `long_press_fullscreen_gesture_line`。
+
+静态核对只说明代码还在、写法相同，不能代替真机测试。没有核对小爱和 Google App 在各机型上的版本。
+
+---
+
+## 三、真机测量
 
 反编译看不出来、只能测的结果。测试方法是 ADB 注入按键和手势，样本不大，数字只作参考。
 
@@ -218,3 +259,11 @@ LSPosed 服务可用，作用域也正确，但 `system_server` 没有加载模�
 - 对着手机说「小爱同学」，Gemini 没有弹出，日志里也没有任何小爱启动请求。当时语音唤醒是关闭的：`global_voice_trigger_enabled` 和 `voice_trigger_enabled` 都是 0，写入者是 `com.miui.voicetrigger`。
 - 锁屏熄屏时用命令发出 E14 里的启动请求，模块接管并弹出了 Gemini。
 - 开启语音唤醒后的真人测试还没有做。
+
+### M10. 小爱的其他功能和旧 AI 键
+
+用命令发出 [E15](#e15-小爱的其他功能也用-action_assist)、[E16](#e16-旧-ai-键按下和松开各发一次) 里的请求：
+
+- 修复前，来源 `three_gesture_up` 会打开 Gemini。这台手机的设置是 `three_gesture_up=launch_ai_memory`。
+- 修复后，`two_gesture_long_press` 加识屏功能会交还给小爱。三指上滑没有再测，因为会真的存一条记忆，由单元测试覆盖。
+- `ai_key` 按住 2.5 秒再松开：修复前请求了两次会话，修复后一次。
