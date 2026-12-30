@@ -180,6 +180,8 @@ public void thawUidAsync(final int uid, int caller, final String reason) {
 - 小爱 `VoiceService` 里，前三种来源都走 `triggerMemoryWithScreenshot`；`favorite_auto_sync` 也一样，但没有找到谁发出它。
 - 新机型的 `ShortCutActionsUtils` 会换算 AI 键的来源：记忆一律用 `click_mi_ai_key`，唤起助手一律用 `long_press_mi_ai_key`，与实际按法无关。
 - 长按主屏幕键同样带 `start_screen_recognition`，由小白条的三选一决定。
+- 三指上滑和双指长按的功能存在 `Settings.System` 的 `three_gesture_up`、`two_gesture_long_press` 里。系统设置里没有这两个键，开关在小爱的设置里，名称是「三指上滑创建记忆」和「双指长按识屏」。
+- 新机型只换算 AI 键的来源，三指上滑的来源不变。
 
 ### E16. 旧 AI 键按下和松开各发一次
 
@@ -265,5 +267,6 @@ LSPosed 服务可用，作用域也正确，但 `system_server` 没有加载模�
 用命令发出 [E15](#e15-小爱的其他功能也用-action_assist)、[E16](#e16-旧-ai-键按下和松开各发一次) 里的请求：
 
 - 修复前，来源 `three_gesture_up` 会打开 Gemini。这台手机的设置是 `three_gesture_up=launch_ai_memory`。
-- 修复后，`two_gesture_long_press` 加识屏功能会交还给小爱。三指上滑没有再测，因为会真的存一条记忆，由单元测试覆盖。
+- 修复后，`two_gesture_long_press` 加识屏功能会交还给小爱。用真实手势三指上滑，也由小爱响应。
+- 加入选项后：三指上滑设为 Gemini 时弹出 Gemini；双指长按的三个选项分别打开 Gemini、圈定即搜和小爱识屏。两个手势的系统值改为 `none` 时，选项变灰。
 - `ai_key` 按住 2.5 秒再松开：修复前请求了两次会话，修复后一次。

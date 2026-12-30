@@ -4,7 +4,7 @@ import android.content.Intent;
 import android.os.Process;
 
 import top.goldbro.gemini4hyper.Constants;
-import top.goldbro.gemini4hyper.ModuleConfig.NavigationBarAction;
+import top.goldbro.gemini4hyper.ModuleConfig.GestureAction;
 
 import java.util.Map;
 import java.util.Set;
@@ -20,11 +20,12 @@ final class HookPolicy {
     private static final String POWER_KEY_ORIGIN = "long_press_power_key";
     private static final String GESTURE_LINE_ORIGIN = "gesture_line";
     private static final String HOME_KEY_ORIGIN = "long_press_home_key";
+    private static final String TWO_FINGER_ORIGIN = "two_gesture_long_press";
+    private static final String THREE_FINGER_ORIGIN = "three_gesture_up";
 
-    /** Entries whose ACTION_ASSIST intent saves the screen to XiaoAi's memory. */
+    /** Entries without an option whose intent saves the screen to XiaoAi's memory. */
     private static final Set<String> MEMORY_ORIGINS = Set.of(
             "click_mi_ai_key",
-            "three_gesture_up",
             "favorite_auto_sync");
 
     private static final Set<String> CONTEXTUAL_SEARCH_CALLERS = Set.of(
@@ -84,16 +85,15 @@ final class HookPolicy {
      * @param function the XiaoAi function the intent asks for, or null to wake the assistant
      */
     static VoiceIntentRoute classifyXiaoAiVoiceIntent(String action, String startFrom, String function,
-            NavigationBarAction navigationBarAction, boolean voiceEntriesEnabled) {
+            GestureAction navigationBarAction, GestureAction twoFingerAction,
+            boolean threeFingerEnabled, boolean voiceEntriesEnabled) {
         if (Intent.ACTION_ASSIST.equals(action)) {
             if (startFrom == null || startFrom.contains(GESTURE_LINE_ORIGIN)
                     || startFrom.equals(HOME_KEY_ORIGIN)) {
-                switch (navigationBarAction) {
-                    case GEMINI: return VoiceIntentRoute.GEMINI;
-                    case CIRCLE_TO_SEARCH: return VoiceIntentRoute.CIRCLE_TO_SEARCH;
-                    default: return VoiceIntentRoute.PASSTHROUGH;
-                }
+                return routeOf(navigationBarAction);
             }
+            if (startFrom.equals(TWO_FINGER_ORIGIN)) return routeOf(twoFingerAction);
+            if (startFrom.equals(THREE_FINGER_ORIGIN)) return geminiIf(threeFingerEnabled);
             // The power key reaches XiaoAi only while its switch is off.
             if (startFrom.startsWith(POWER_KEY_ORIGIN)
                     || function != null || MEMORY_ORIGINS.contains(startFrom)) {
@@ -104,7 +104,19 @@ final class HookPolicy {
                 && !Intent.ACTION_VOICE_COMMAND.equals(action)) {
             return VoiceIntentRoute.PASSTHROUGH;
         }
-        return voiceEntriesEnabled ? VoiceIntentRoute.GEMINI : VoiceIntentRoute.PASSTHROUGH;
+        return geminiIf(voiceEntriesEnabled);
+    }
+
+    private static VoiceIntentRoute geminiIf(boolean enabled) {
+        return enabled ? VoiceIntentRoute.GEMINI : VoiceIntentRoute.PASSTHROUGH;
+    }
+
+    private static VoiceIntentRoute routeOf(GestureAction action) {
+        switch (action) {
+            case GEMINI: return VoiceIntentRoute.GEMINI;
+            case CIRCLE_TO_SEARCH: return VoiceIntentRoute.CIRCLE_TO_SEARCH;
+            default: return VoiceIntentRoute.PASSTHROUGH;
+        }
     }
 
     /**

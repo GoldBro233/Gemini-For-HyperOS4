@@ -32,12 +32,17 @@
     <string name="pref_voice_entries_desc">Covers Bluetooth and wired headset buttons, the AI key and the XiaoAi wake word. XiaoAi responds when this is off</string>
     <string name="pref_navigation_bar">Long press the navigation bar</string>
     <string name="pref_home_key">Long press the home button</string>
-    <string name="navigation_bar_gemini">Open Gemini</string>
-    <string name="navigation_bar_cs">Circle to Search</string>
-    <string name="navigation_bar_system">System default (XiaoAi)</string>
+    <string name="pref_two_finger">Press and hold with two fingers</string>
+    <string name="pref_three_finger">Swipe up with three fingers to open Gemini</string>
+    <string name="pref_three_finger_desc">XiaoAi saves the screen to its memory when this is off</string>
+    <string name="gesture_gemini">Open Gemini</string>
+    <string name="gesture_cs">Circle to Search</string>
+    <string name="gesture_system">System default (XiaoAi)</string>
     <string name="navigation_bar_hidden">Unavailable: turn off “Hide full screen indicator” in Settings > Home screen > System navigation</string>
     <string name="navigation_bar_long_press_off">Unavailable: set “Press and hold full screen indicator” to XiaoAi in Settings > Home screen > System navigation</string>
     <string name="home_key_long_press_off">Unavailable: set “Press and hold Home button” to XiaoAi in Settings > Home screen > System navigation</string>
+    <string name="two_finger_off">Unavailable: turn on screen recognition by two-finger press (双指长按识屏) in XiaoAi\'s settings</string>
+    <string name="three_finger_off">Unavailable: turn on creating a memory by three-finger swipe (三指上滑创建记忆) in XiaoAi\'s settings</string>
     <string name="pref_haptic_enabled">Vibrate when Gemini opens</string>
 
     <string name="section_advanced">Advanced</string>

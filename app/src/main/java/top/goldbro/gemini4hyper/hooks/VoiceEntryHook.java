@@ -25,8 +25,8 @@ import io.github.libxposed.api.XposedInterface.Invoker;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * Routes the entries that start XiaoAi's VoiceService (navigation bar, headset, wake word) to
- * Gemini or Circle to Search. This happens before the service starts: swallowing the intent inside
+ * Routes the entries that start XiaoAi's VoiceService (gestures, headset, wake word) to Gemini or
+ * Circle to Search. This happens before the service starts: swallowing the intent inside
  * XiaoAi leaves a foreground service without its notification, which crashes XiaoAi 30 s later.
  */
 public final class VoiceEntryHook {
@@ -83,6 +83,8 @@ public final class VoiceEntryHook {
             HookPolicy.VoiceIntentRoute route = HookPolicy.classifyXiaoAiVoiceIntent(
                     action, startFrom, function,
                     ModuleConfig.getNavigationBarAction(module),
+                    ModuleConfig.getTwoFingerAction(module),
+                    ModuleConfig.isThreeFingerEnabled(module),
                     ModuleConfig.isVoiceEntriesEnabled(module));
             logVerbose(module, "XiaoAi service action=" + action + " from=" + startFrom
                     + " function=" + function + " -> " + route);

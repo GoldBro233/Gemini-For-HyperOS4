@@ -10,18 +10,18 @@ import io.github.libxposed.api.XposedModule;
  */
 public final class ModuleConfig {
 
-    /** What a long press on the navigation bar opens. */
-    public enum NavigationBarAction {
+    /** What a gesture opens. */
+    public enum GestureAction {
         GEMINI,
         CIRCLE_TO_SEARCH,
-        /** Leaves the gesture to HyperOS, which opens XiaoAi. */
+        /** Leaves the gesture to HyperOS, which starts XiaoAi. */
         SYSTEM;
 
-        static NavigationBarAction parse(String name) {
-            for (NavigationBarAction action : values()) {
+        static GestureAction parse(String name, GestureAction def) {
+            for (GestureAction action : values()) {
                 if (action.name().equals(name)) return action;
             }
-            return DEFAULT_NAVIGATION_BAR_ACTION;
+            return def;
         }
     }
 
@@ -35,6 +35,8 @@ public final class ModuleConfig {
     public static final String KEY_HAPTIC_ENABLED = "haptic_feedback_enabled";
     public static final String KEY_VOICE_ENTRIES_ENABLED = "takeover_bluetooth_and_voice";
     public static final String KEY_NAVIGATION_BAR_ACTION = "navigation_bar_action";
+    public static final String KEY_TWO_FINGER_ACTION = "two_finger_action";
+    public static final String KEY_THREE_FINGER_ENABLED = "three_finger_enabled";
     public static final String KEY_SPOOF_ENABLED = "spoof_enabled";
     public static final String KEY_VERBOSE_LOGGING = "verbose_logging";
 
@@ -45,7 +47,10 @@ public final class ModuleConfig {
     public static final int DEFAULT_POWER_MENU_MS = 3000;
     public static final boolean DEFAULT_HAPTIC_ENABLED = true;
     public static final boolean DEFAULT_VOICE_ENTRIES_ENABLED = true;
-    public static final NavigationBarAction DEFAULT_NAVIGATION_BAR_ACTION = NavigationBarAction.GEMINI;
+    public static final GestureAction DEFAULT_NAVIGATION_BAR_ACTION = GestureAction.GEMINI;
+    // These two do something other than waking XiaoAi, so taking them over is the user's choice.
+    public static final GestureAction DEFAULT_TWO_FINGER_ACTION = GestureAction.SYSTEM;
+    public static final boolean DEFAULT_THREE_FINGER_ENABLED = false;
     public static final boolean DEFAULT_SPOOF_ENABLED = true;
     public static final boolean DEFAULT_VERBOSE_LOGGING = false;
 
@@ -65,8 +70,8 @@ public final class ModuleConfig {
         return Math.max(MIN_POWER_MENU_MS, Math.min(MAX_POWER_MENU_MS, value));
     }
 
-    public static NavigationBarAction readNavigationBarAction(SharedPreferences prefs) {
-        return NavigationBarAction.parse(prefs.getString(KEY_NAVIGATION_BAR_ACTION, null));
+    public static GestureAction readGestureAction(SharedPreferences prefs, String key, GestureAction def) {
+        return GestureAction.parse(prefs.getString(key, null), def);
     }
 
     private static boolean getBool(XposedModule module, String key, boolean def) {
@@ -92,23 +97,39 @@ public final class ModuleConfig {
                 && getBool(module, KEY_VOICE_ENTRIES_ENABLED, DEFAULT_VOICE_ENTRIES_ENABLED);
     }
 
+    public static boolean isThreeFingerEnabled(XposedModule module) {
+        return isModuleEnabled(module)
+                && getBool(module, KEY_THREE_FINGER_ENABLED, DEFAULT_THREE_FINGER_ENABLED);
+    }
+
     /** Whether any entry opens Gemini, which needs Google as the system assistant. */
     public static boolean isGeminiEnabled(XposedModule module) {
         return isPowerKeyEnabled(module) || isVoiceEntriesEnabled(module)
-                || getNavigationBarAction(module) == NavigationBarAction.GEMINI;
+                || getNavigationBarAction(module) == GestureAction.GEMINI
+                || getTwoFingerAction(module) == GestureAction.GEMINI
+                || isThreeFingerEnabled(module);
     }
 
-    public static NavigationBarAction getNavigationBarAction(XposedModule module) {
-        if (!isModuleEnabled(module)) return NavigationBarAction.SYSTEM;
+    public static GestureAction getNavigationBarAction(XposedModule module) {
+        return getGestureAction(module, KEY_NAVIGATION_BAR_ACTION, DEFAULT_NAVIGATION_BAR_ACTION);
+    }
+
+    public static GestureAction getTwoFingerAction(XposedModule module) {
+        return getGestureAction(module, KEY_TWO_FINGER_ACTION, DEFAULT_TWO_FINGER_ACTION);
+    }
+
+    private static GestureAction getGestureAction(XposedModule module, String key, GestureAction def) {
+        if (!isModuleEnabled(module)) return GestureAction.SYSTEM;
         try {
-            return readNavigationBarAction(module.getRemotePreferences(Constants.PREFS_GROUP));
+            return readGestureAction(module.getRemotePreferences(Constants.PREFS_GROUP), key, def);
         } catch (Throwable ignored) {
-            return DEFAULT_NAVIGATION_BAR_ACTION;
+            return def;
         }
     }
 
     public static boolean isCircleToSearchEnabled(XposedModule module) {
-        return getNavigationBarAction(module) == NavigationBarAction.CIRCLE_TO_SEARCH;
+        return getNavigationBarAction(module) == GestureAction.CIRCLE_TO_SEARCH
+                || getTwoFingerAction(module) == GestureAction.CIRCLE_TO_SEARCH;
     }
 
     public static boolean isSpoofEnabled(XposedModule module) {
@@ -153,6 +174,8 @@ public final class ModuleConfig {
                 .putBoolean(KEY_HAPTIC_ENABLED, DEFAULT_HAPTIC_ENABLED)
                 .putBoolean(KEY_VOICE_ENTRIES_ENABLED, DEFAULT_VOICE_ENTRIES_ENABLED)
                 .putString(KEY_NAVIGATION_BAR_ACTION, DEFAULT_NAVIGATION_BAR_ACTION.name())
+                .putString(KEY_TWO_FINGER_ACTION, DEFAULT_TWO_FINGER_ACTION.name())
+                .putBoolean(KEY_THREE_FINGER_ENABLED, DEFAULT_THREE_FINGER_ENABLED)
                 .putBoolean(KEY_SPOOF_ENABLED, DEFAULT_SPOOF_ENABLED)
                 .putBoolean(KEY_VERBOSE_LOGGING, DEFAULT_VERBOSE_LOGGING)
                 .apply();

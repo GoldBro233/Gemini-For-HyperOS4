@@ -55,7 +55,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import top.goldbro.gemini4hyper.AssistBridgeClient
 import top.goldbro.gemini4hyper.Constants
 import top.goldbro.gemini4hyper.ModuleConfig
-import top.goldbro.gemini4hyper.ModuleConfig.NavigationBarAction
+import top.goldbro.gemini4hyper.ModuleConfig.GestureAction
 import top.goldbro.gemini4hyper.R
 import io.github.libxposed.service.HookedTarget
 import io.github.libxposed.service.XposedService
@@ -96,9 +96,9 @@ class SettingsActivity : ComponentActivity() {
         private const val HOT_RELOAD_TIMEOUT_MS = 3000L
         private const val LAUNCHER_ALIAS_CLASS =
             "top.goldbro.gemini4hyper.ui.SettingsLauncherAlias"
-        /** Home key functions that HyperOS runs by starting XiaoAi. */
-        private val XIAOAI_HOME_KEY_FUNCTIONS =
-            setOf("launch_voice_assistant", "launch_xiaoai_screen_identification")
+        /** Key and gesture functions that HyperOS runs by starting XiaoAi. */
+        private val XIAOAI_FUNCTIONS =
+            setOf("launch_voice_assistant", "launch_xiaoai_screen_identification", "launch_ai_memory")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -185,8 +185,7 @@ class SettingsActivity : ComponentActivity() {
     @StringRes
     internal fun findNavigationBarProblem(): Int? {
         if (!usesGestureNavigation()) {
-            val homeKey = Settings.System.getString(contentResolver, "long_press_home_key")
-            return if (homeKey in XIAOAI_HOME_KEY_FUNCTIONS) null else R.string.home_key_long_press_off
+            return R.string.home_key_long_press_off.takeUnless { startsXiaoAi("long_press_home_key") }
         }
         val longPress = Settings.Secure.getString(contentResolver, "NavLongPress")
         return when {
@@ -198,6 +197,17 @@ class SettingsActivity : ComponentActivity() {
             else -> null
         }
     }
+
+    @StringRes
+    internal fun findTwoFingerProblem(): Int? =
+        R.string.two_finger_off.takeUnless { startsXiaoAi("two_gesture_long_press") }
+
+    @StringRes
+    internal fun findThreeFingerProblem(): Int? =
+        R.string.three_finger_off.takeUnless { startsXiaoAi("three_gesture_up") }
+
+    private fun startsXiaoAi(gesture: String): Boolean =
+        Settings.System.getString(contentResolver, gesture) in XIAOAI_FUNCTIONS
 
     internal fun googleAppVersion(): String? = try {
         packageManager.getPackageInfo(Constants.GSB_PKG, 0).versionName.orEmpty().substringBefore(".ve")
@@ -294,13 +304,19 @@ internal data class SettingsUiState(
     val powerMenuMs: Int = ModuleConfig.DEFAULT_POWER_MENU_MS,
     val hapticEnabled: Boolean = ModuleConfig.DEFAULT_HAPTIC_ENABLED,
     val voiceEntriesEnabled: Boolean = ModuleConfig.DEFAULT_VOICE_ENTRIES_ENABLED,
-    val navigationBarAction: NavigationBarAction = ModuleConfig.DEFAULT_NAVIGATION_BAR_ACTION,
+    val navigationBarAction: GestureAction = ModuleConfig.DEFAULT_NAVIGATION_BAR_ACTION,
+    val twoFingerAction: GestureAction = ModuleConfig.DEFAULT_TWO_FINGER_ACTION,
+    val threeFingerEnabled: Boolean = ModuleConfig.DEFAULT_THREE_FINGER_ENABLED,
     val spoofEnabled: Boolean = ModuleConfig.DEFAULT_SPOOF_ENABLED,
     val verboseLogging: Boolean = ModuleConfig.DEFAULT_VERBOSE_LOGGING
 ) {
     val geminiEnabled
-        get() = moduleEnabled && (powerKeyEnabled || voiceEntriesEnabled ||
-            navigationBarAction == NavigationBarAction.GEMINI)
+        get() = moduleEnabled && (powerKeyEnabled || voiceEntriesEnabled || threeFingerEnabled ||
+            navigationBarAction == GestureAction.GEMINI || twoFingerAction == GestureAction.GEMINI)
+
+    val circleToSearchEnabled
+        get() = moduleEnabled && (navigationBarAction == GestureAction.CIRCLE_TO_SEARCH ||
+            twoFingerAction == GestureAction.CIRCLE_TO_SEARCH)
 
     companion object {
         fun readFrom(prefs: SharedPreferences) = SettingsUiState(
@@ -321,7 +337,15 @@ internal data class SettingsUiState(
             voiceEntriesEnabled = prefs.getBoolean(
                 ModuleConfig.KEY_VOICE_ENTRIES_ENABLED, ModuleConfig.DEFAULT_VOICE_ENTRIES_ENABLED
             ),
-            navigationBarAction = ModuleConfig.readNavigationBarAction(prefs),
+            navigationBarAction = ModuleConfig.readGestureAction(
+                prefs, ModuleConfig.KEY_NAVIGATION_BAR_ACTION, ModuleConfig.DEFAULT_NAVIGATION_BAR_ACTION
+            ),
+            twoFingerAction = ModuleConfig.readGestureAction(
+                prefs, ModuleConfig.KEY_TWO_FINGER_ACTION, ModuleConfig.DEFAULT_TWO_FINGER_ACTION
+            ),
+            threeFingerEnabled = prefs.getBoolean(
+                ModuleConfig.KEY_THREE_FINGER_ENABLED, ModuleConfig.DEFAULT_THREE_FINGER_ENABLED
+            ),
             spoofEnabled = prefs.getBoolean(
                 ModuleConfig.KEY_SPOOF_ENABLED, ModuleConfig.DEFAULT_SPOOF_ENABLED
             ),
@@ -412,6 +436,8 @@ private fun MainScreen(
     val resumeCount = rememberResumeCount()
     val gestureNavigation = remember(resumeCount) { activity.usesGestureNavigation() }
     val navigationBarProblem = remember(resumeCount) { activity.findNavigationBarProblem() }
+    val twoFingerProblem = remember(resumeCount) { activity.findTwoFingerProblem() }
+    val threeFingerProblem = remember(resumeCount) { activity.findThreeFingerProblem() }
 
     SettingsPage(title = stringResource(R.string.app_name)) {
         StatusCard(activity, isDark, service, prefsError, config)
@@ -471,27 +497,26 @@ private fun MainScreen(
                 enabled = moduleOn,
                 onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_VOICE_ENTRIES_ENABLED, it) } }
             )
-            // In the order of NavigationBarAction.
-            WindowDropdownPreference(
-                items = listOf(
-                    stringResource(R.string.navigation_bar_gemini),
-                    stringResource(R.string.navigation_bar_cs),
-                    stringResource(R.string.navigation_bar_system)
-                ),
-                selectedIndex = config.navigationBarAction.ordinal,
-                title = stringResource(
-                    if (gestureNavigation) R.string.pref_navigation_bar else R.string.pref_home_key
-                ),
-                summary = navigationBarProblem?.let { stringResource(it) },
-                enabled = moduleOn && navigationBarProblem == null,
-                onSelectedIndexChange = {
-                    edit {
-                        putString(
-                            ModuleConfig.KEY_NAVIGATION_BAR_ACTION,
-                            NavigationBarAction.entries[it].name
-                        )
-                    }
-                }
+            GesturePreference(
+                title = if (gestureNavigation) R.string.pref_navigation_bar else R.string.pref_home_key,
+                action = config.navigationBarAction,
+                problem = navigationBarProblem,
+                enabled = moduleOn,
+                onSelected = { edit { putString(ModuleConfig.KEY_NAVIGATION_BAR_ACTION, it.name) } }
+            )
+            GesturePreference(
+                title = R.string.pref_two_finger,
+                action = config.twoFingerAction,
+                problem = twoFingerProblem,
+                enabled = moduleOn,
+                onSelected = { edit { putString(ModuleConfig.KEY_TWO_FINGER_ACTION, it.name) } }
+            )
+            SwitchPreference(
+                title = stringResource(R.string.pref_three_finger),
+                summary = stringResource(threeFingerProblem ?: R.string.pref_three_finger_desc),
+                checked = config.threeFingerEnabled,
+                enabled = moduleOn && threeFingerProblem == null,
+                onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_THREE_FINGER_ENABLED, it) } }
             )
         }
 
@@ -509,6 +534,30 @@ private fun MainScreen(
             )
         }
     }
+}
+
+/** Chooses what a gesture opens, or shows the [problem] that keeps it from reaching the module. */
+@Composable
+private fun GesturePreference(
+    @StringRes title: Int,
+    action: GestureAction,
+    @StringRes problem: Int?,
+    enabled: Boolean,
+    onSelected: (GestureAction) -> Unit
+) {
+    WindowDropdownPreference(
+        // In the order of GestureAction.
+        items = listOf(
+            stringResource(R.string.gesture_gemini),
+            stringResource(R.string.gesture_cs),
+            stringResource(R.string.gesture_system)
+        ),
+        selectedIndex = action.ordinal,
+        title = stringResource(title),
+        summary = problem?.let { stringResource(it) },
+        enabled = enabled && problem == null,
+        onSelectedIndexChange = { onSelected(GestureAction.entries[it]) }
+    )
 }
 
 @Composable
@@ -555,8 +604,7 @@ private fun AdvancedScreen(
             )
             ArrowPreference(
                 title = stringResource(R.string.action_test_cs),
-                enabled = connected && !busy && config.moduleEnabled &&
-                    config.navigationBarAction == NavigationBarAction.CIRCLE_TO_SEARCH,
+                enabled = connected && !busy && config.circleToSearchEnabled,
                 onClick = { activity.triggerSelfTest(circleToSearch = true, onBusyChanged) }
             )
             ArrowPreference(
