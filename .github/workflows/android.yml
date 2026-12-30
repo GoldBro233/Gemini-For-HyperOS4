@@ -3,6 +3,7 @@ name: Android CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths-ignore: ['**.md']
   workflow_dispatch:
 
@@ -13,10 +14,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Gitea reads this file too; only the GitHub mirror has runners.
+# The runner image ships SDK platform 37.2 and build-tools 37.0.0.
 jobs:
   build:
-    # Gitea reads this file too; only the GitHub mirror has runners.
-    if: github.server_url == 'https://github.com'
+    if: github.server_url == 'https://github.com' && github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -27,5 +29,42 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      # The runner image ships SDK platform 37.2 and build-tools 37.0.0.
-      - run: ./gradlew testDebugUnitTest lintDebug assembleDebug
+      # The release build is unsigned here; building it catches what R8 breaks.
+      - run: ./gradlew testDebugUnitTest lintRelease assembleRelease
+
+  release:
+    if: github.server_url == 'https://github.com' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      APK: Gemini-For-HyperOS4-${{ github.ref_name }}.apk
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches versionName
+        run: grep -qF "versionName \"${GITHUB_REF_NAME#v}\"" app/build.gradle
+      - uses: gradle/actions/wrapper-validation@v6
+      # No Gradle cache: nothing another run wrote may end up in the signed APK.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: ./gradlew testDebugUnitTest lintRelease
+      - name: Build the signed APK
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_FILE: ${{ runner.temp }}/release.p12
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          base64 --decode <<< "$SIGNING_KEYSTORE_BASE64" > "$SIGNING_STORE_FILE"
+          ./gradlew assembleRelease
+          rm "$SIGNING_STORE_FILE"
+          mv app/build/outputs/apk/release/app-release.apk "$APK"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
+      - name: Publish the release, with the tag message as its notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$APK" --verify-tag --title "$GITHUB_REF_NAME" --notes-from-tag
