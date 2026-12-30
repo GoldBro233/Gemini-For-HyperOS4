@@ -59,9 +59,10 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
+          umask 077
+          trap 'rm -f "$SIGNING_STORE_FILE"' EXIT
           base64 --decode <<< "$SIGNING_KEYSTORE_BASE64" > "$SIGNING_STORE_FILE"
           ./gradlew assembleRelease
-          rm "$SIGNING_STORE_FILE"
           mv app/build/outputs/apk/release/app-release.apk "$APK"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
       - name: Publish the release, with the tag message as its notes

@@ -11,6 +11,7 @@ permissions:
   contents: write
 
 env:
+  ANDROID_HOME: /opt/android-sdk
   SDK_TOOLS: commandlinetools-linux-17093898_latest.zip
   SDK_TOOLS_SHA1: 004febf4fc1c08a429c3a8bb9811ce5b48c69652
   APK: Gemini-For-HyperOS4-${{ github.ref_name }}.apk
@@ -30,18 +31,37 @@ jobs:
         if: github.ref_type == 'tag'
         run: grep -qF "versionName \"${GITHUB_REF_NAME#v}\"" app/build.gradle
 
+      # Both caches hold downloads only, never build outputs.
+      - name: Cache the JDK and the Android SDK
+        id: toolchain
+        uses: actions/cache@v6
+        with:
+          path: |
+            /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk
+            /opt/android-sdk
+          key: toolchain-${{ hashFiles('.gitea/workflows/release.yml') }}
+
+      - name: Cache Gradle and the dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.gradle/caches/modules-2
+          key: gradle-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          # Every release changes versionName in app/build.gradle, but rarely a dependency.
+          restore-keys: gradle-
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Install the Android SDK
+        if: steps.toolchain.outputs.cache-hit != 'true'
         run: |
           curl -fsSL --retry 3 -o /tmp/tools.zip "https://dl.google.com/android/repository/$SDK_TOOLS"
           echo "$SDK_TOOLS_SHA1  /tmp/tools.zip" | sha1sum --check
           unzip -q /tmp/tools.zip -d /tmp/tools
-          export ANDROID_HOME=/opt/android-sdk
-          echo "ANDROID_HOME=$ANDROID_HOME" >>"$GITHUB_ENV"
           sdkmanager=/tmp/tools/cmdline-tools/bin/sdkmanager
           (yes || true) | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
           "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-37.2' 'build-tools;37.0.0' >/dev/null
@@ -56,9 +76,10 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
+          umask 077
+          trap 'rm -f "$SIGNING_STORE_FILE"' EXIT
           base64 --decode <<<"$SIGNING_KEYSTORE_BASE64" >"$SIGNING_STORE_FILE"
           ./gradlew assembleRelease
-          rm "$SIGNING_STORE_FILE"
           mv app/build/outputs/apk/release/app-release.apk "$APK"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
 
@@ -69,7 +90,8 @@ jobs:
         run: |
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases"
           call() { curl -fsS -H "Authorization: token $TOKEN" "$@"; }
-          notes=$(git tag --list "$GITHUB_REF_NAME" --format='%(contents:body)')
+          # Not %(contents), which would include the PGP signature.
+          notes=$(git tag --list "$GITHUB_REF_NAME" --format='%(contents:subject)%0a%0a%(contents:body)')
           id=$(jq -n --arg tag "$GITHUB_REF_NAME" --arg notes "$notes" \
             '{tag_name: $tag, name: $tag, body: $notes, draft: true}' |
             call -H 'Content-Type: application/json' -d @- "$api" | jq -er .id)
