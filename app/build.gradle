@@ -24,8 +24,8 @@ android {
         minSdk 35
         targetSdk 37
         // YYYY.MM.DD_N, where N counts the releases of that day; the code is YYMMDDNN.
-        versionCode 26123003
-        versionName "2026.12.30_3"
+        versionCode 27010101
+        versionName "2027.01.01_1"
     }
 
     if (hasReleaseSigning) {
