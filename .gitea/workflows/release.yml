@@ -14,7 +14,6 @@ env:
   ANDROID_HOME: /opt/android-sdk
   SDK_TOOLS: commandlinetools-linux-17093898_latest.zip
   SDK_TOOLS_SHA1: 004febf4fc1c08a429c3a8bb9811ce5b48c69652
-  APK: Gemini-For-HyperOS4-${{ github.ref_name }}.apk
 
 defaults:
   run:
@@ -80,6 +79,8 @@ jobs:
           trap 'rm -f "$SIGNING_STORE_FILE"' EXIT
           base64 --decode <<<"$SIGNING_KEYSTORE_BASE64" >"$SIGNING_STORE_FILE"
           ./gradlew assembleRelease
+          APK="Gemini-For-HyperOS4-${GITHUB_REF_NAME//\//-}.apk"
+          echo "APK=$APK" >> "$GITHUB_ENV"
           mv app/build/outputs/apk/release/app-release.apk "$APK"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
 
