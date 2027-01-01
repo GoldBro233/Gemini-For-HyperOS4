@@ -5,14 +5,21 @@
     <string name="status_ok">Working</string>
     <string name="status_ok_desc">%1$s · Google App %2$s</string>
     <string name="status_problem">Needs attention</string>
+    <string name="status_checking">Checking settings</string>
+    <string name="status_checking_desc">Waiting for the system to confirm the changes.</string>
     <string name="status_disabled">Turned off</string>
     <string name="status_disabled_desc">Every entry is back to its original system behavior.</string>
     <string name="status_inactive">Module not active</string>
     <string name="status_inactive_desc">Enable this module and its recommended scope in LSPosed, then restart your phone.</string>
     <string name="status_prefs_error">Can\'t read settings</string>
+    <string name="problem_framework_version">Update LSPosed to a version that supports API 102.</string>
     <string name="problem_scope">Missing from the LSPosed scope:\n%1$s</string>
     <string name="problem_not_loaded">The system has not loaded this version of the module yet. Restart your phone.</string>
     <string name="problem_no_google_app">The Google app is not installed.</string>
+    <string name="problem_google_app_disabled">The Google app is disabled. Enable it in system settings.</string>
+    <string name="problem_spoof_disabled">Circle to Search requires “Present this phone as a Pixel 9 Pro” in Advanced.</string>
+    <string name="problem_sync_failed">The system could not apply or restore the settings. Check the LSPosed logs.</string>
+    <string name="problem_sync_unknown">Could not confirm the system settings. Reload the module or restart your phone.</string>
     <string name="problem_assistant">Google is not the default assistant. Restart your phone, or turn the module off and on again.</string>
 
     <string name="pref_module_enabled">Enable module</string>
@@ -63,7 +70,7 @@
     <string name="reset_confirm">Every option on this page and the main page returns to its default.</string>
     <string name="action_reset">Restore</string>
 
-    <string name="toast_reset_done">Default settings restored</string>
+    <string name="toast_reset_done">Module options reset to defaults</string>
     <string name="toast_hot_reload_none">No processes to reload</string>
     <string name="toast_hot_reload_result">Reloaded %1$d of %2$d processes</string>
     <string name="toast_hot_reload_partial">Reloaded %1$d of %2$d processes; the other %3$d will update the next time they run</string>

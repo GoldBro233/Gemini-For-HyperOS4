@@ -7,12 +7,16 @@ import android.app.ActivityManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.database.ContentObserver;
+import android.os.Binder;
+import android.os.Handler;
 import android.os.Process;
 import android.provider.Settings;
 import android.util.AtomicFile;
 
 import top.goldbro.gemini4hyper.AssistBridgeClient;
 import top.goldbro.gemini4hyper.Constants;
+import top.goldbro.gemini4hyper.GestureAvailability;
 import top.goldbro.gemini4hyper.ModuleConfig;
 
 import java.io.File;
@@ -22,6 +26,8 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -35,13 +41,15 @@ import io.github.libxposed.api.XposedModule;
 public final class ConfigSync {
 
     private static final long APPLY_DELAY_MS = 200L;
+    private static final Set<String> ENTRY_KEYS = Set.of(
+            ModuleConfig.KEY_MODULE_ENABLED, ModuleConfig.KEY_POWER_KEY_ENABLED,
+            ModuleConfig.KEY_VOICE_ENTRIES_ENABLED, ModuleConfig.KEY_NAVIGATION_BAR_ACTION,
+            ModuleConfig.KEY_TWO_FINGER_ACTION, ModuleConfig.KEY_THREE_FINGER_ENABLED);
 
     private static final Map<String, String> GOOGLE_SETTINGS = Map.of(
             Constants.SECURE_ASSISTANT, Constants.GSB_ASSIST_SERVICE,
             Constants.SECURE_VOICE_INTERACT, Constants.GSB_ASSIST_SERVICE,
-            Constants.SECURE_VOICE_RECOG, Constants.GSB_RECOG_SERVICE,
-            Constants.SECURE_ASSIST_STRUCTURE, "1",
-            Constants.SECURE_ASSIST_SCREENSHOT, "1");
+            Constants.SECURE_VOICE_RECOG, Constants.GSB_RECOG_SERVICE);
 
     /** Settings as they were before the module changed them; exists only while they are changed. */
     private static final AtomicFile BACKUP =
@@ -51,6 +59,14 @@ public final class ConfigSync {
     // SharedPreferences keeps listeners weakly.
     private static SharedPreferences.OnSharedPreferenceChangeListener sListener;
     private static boolean sSpoofEnabled;
+    private static Boolean sAppliedGemini;
+    private static ContentResolver sResolver;
+    private static ContentObserver sGestureObserver;
+    private static volatile int sStatus = AssistBridgeClient.SYNC_PENDING;
+
+    static int syncStatus() {
+        return sStatus;
+    }
 
     private ConfigSync() {}
 
@@ -74,20 +90,47 @@ public final class ConfigSync {
         installSettingsGuard(module);
         try {
             sSpoofEnabled = ModuleConfig.isSpoofEnabled(module);
+            Handler worker = HookUtil.worker();
             Runnable apply = () -> apply(module);
+            sResolver = HookUtil.systemContext().getContentResolver();
+            sGestureObserver = new ContentObserver(worker) {
+                @Override public void onChange(boolean selfChange) {
+                    worker.removeCallbacks(apply);
+                    apply.run();
+                }
+            };
+            // LSPosed hot reload arrives via a oneway Binder call (PID 0). ContentService
+            // silently ignores observers registered under that caller rather than system_server.
+            long token = Binder.clearCallingIdentity();
+            try {
+                GestureAvailability.observe(sResolver, sGestureObserver);
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
             sPrefs = module.getRemotePreferences(Constants.PREFS_GROUP);
             sListener = (prefs, key) -> {
-                HookUtil.worker().removeCallbacks(apply);
-                HookUtil.worker().postDelayed(apply, APPLY_DELAY_MS);
+                if (key == null || ENTRY_KEYS.contains(key)) {
+                    GeminiLauncher.cancelPendingLaunch();
+                } else if (!ModuleConfig.KEY_SPOOF_ENABLED.equals(key)) {
+                    return;
+                }
+                sStatus = AssistBridgeClient.SYNC_PENDING;
+                worker.removeCallbacks(apply);
+                worker.postDelayed(apply, APPLY_DELAY_MS);
             };
             sPrefs.registerOnSharedPreferenceChangeListener(sListener);
-            HookUtil.worker().post(apply);
+            worker.post(apply);
         } catch (Throwable t) {
+            sStatus = AssistBridgeClient.SYNC_FAILED;
             logError(module, "config sync failed to start", t);
         }
     }
 
     public static synchronized void stop() {
+        if (sGestureObserver != null) {
+            sResolver.unregisterContentObserver(sGestureObserver);
+            sGestureObserver = null;
+        }
         if (sPrefs != null) {
             sPrefs.unregisterOnSharedPreferenceChangeListener(sListener);
             sPrefs = null;
@@ -97,19 +140,29 @@ public final class ConfigSync {
     }
 
     private static void apply(XposedModule module) {
+        sStatus = AssistBridgeClient.SYNC_PENDING;
         try {
             Context ctx = HookUtil.systemContext();
-            if (ModuleConfig.isGeminiEnabled(module)) {
-                useGoogleSettings(module, ctx.getContentResolver());
-            } else {
-                restoreSettings(module, ctx.getContentResolver());
+            ModuleConfig.updateGestures(GestureAvailability.read(sResolver));
+            boolean gemini = ModuleConfig.isGeminiEnabled(module);
+            if (sAppliedGemini == null || sAppliedGemini != gemini) {
+                if (gemini) {
+                    useGoogleSettings(module, sResolver);
+                } else {
+                    GeminiLauncher.cancelPendingLaunch();
+                    restoreSettings(module, sResolver);
+                }
+                sAppliedGemini = gemini;
             }
             boolean spoofEnabled = ModuleConfig.isSpoofEnabled(module);
             if (spoofEnabled != sSpoofEnabled) {
                 sSpoofEnabled = spoofEnabled;
                 restartGoogleApp(module, ctx);
             }
+            sStatus = AssistBridgeClient.SYNC_OK;
         } catch (Throwable t) {
+            sAppliedGemini = null;
+            sStatus = AssistBridgeClient.SYNC_FAILED;
             logError(module, "config sync failed", t);
         }
     }
@@ -128,7 +181,7 @@ public final class ConfigSync {
         }
         for (Map.Entry<String, String> setting : GOOGLE_SETTINGS.entrySet()) {
             if (!setting.getValue().equals(Settings.Secure.getString(cr, setting.getKey()))) {
-                Settings.Secure.putString(cr, setting.getKey(), setting.getValue());
+                writeSetting(cr, setting.getKey(), setting.getValue());
                 log(module, setting.getKey() + " set to " + setting.getValue());
             }
         }
@@ -140,14 +193,31 @@ public final class ConfigSync {
         JSONObject original = new JSONObject(
                 new String(BACKUP.readFully(), StandardCharsets.UTF_8));
         for (Map.Entry<String, String> setting : GOOGLE_SETTINGS.entrySet()) {
-            String key = setting.getKey();
-            // Leave a value alone if the user has changed it since.
-            if (setting.getValue().equals(Settings.Secure.getString(cr, key))) {
-                Settings.Secure.putString(cr, key, original.isNull(key) ? null : original.getString(key));
-            }
+            restoreSetting(cr, original, setting.getKey(), setting.getValue());
+        }
+        // Earlier releases also managed these two privacy preferences. New installs never do.
+        for (String key : new String[]{Constants.SECURE_ASSIST_STRUCTURE, Constants.SECURE_ASSIST_SCREENSHOT}) {
+            if (original.has(key)) restoreSetting(cr, original, key, "1");
         }
         BACKUP.delete();
+        if (BACKUP.getBaseFile().exists()) throw new IOException("Could not remove assistant backup");
         log(module, "original assistant settings restored: " + original);
+    }
+
+    private static void restoreSetting(ContentResolver cr, JSONObject original, String key, String ours)
+            throws IOException, JSONException {
+        if (!original.has(key)) throw new JSONException("Missing assistant backup entry: " + key);
+        // Retry only values still owned by the module, never a user's subsequent selection.
+        if (ours.equals(Settings.Secure.getString(cr, key))) {
+            writeSetting(cr, key, original.isNull(key) ? null : original.getString(key));
+        }
+    }
+
+    private static void writeSetting(ContentResolver cr, String key, String value) throws IOException {
+        if (!Settings.Secure.putString(cr, key, value)
+                || !Objects.equals(value, Settings.Secure.getString(cr, key))) {
+            throw new IOException("Could not write " + key);
+        }
     }
 
     private static void writeBackup(JSONObject original) throws IOException {

@@ -22,6 +22,10 @@ public final class AssistBridgeClient {
     private static final int INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS = 6;
 
     public static final int TRANSACTION_SELF_TEST = 0x5F474D49; // '_GMI'
+    public static final int TRANSACTION_SYNC_STATUS = 0x5F474D53; // '_GMS'
+    public static final int SYNC_PENDING = 0;
+    public static final int SYNC_OK = 1;
+    public static final int SYNC_FAILED = 2;
     public static final int SELF_TEST_GEMINI = 1;
     public static final int SELF_TEST_CIRCLE_TO_SEARCH = 2;
 
@@ -33,6 +37,14 @@ public final class AssistBridgeClient {
      * completely avoiding Android 17 hidden-API blocks on AIDL Stub proxies in app processes.
      */
     public static boolean invokeSelfTestViaBinder(int action) throws Exception {
+        return transact(TRANSACTION_SELF_TEST, action) == 1;
+    }
+
+    public static int getSyncStatus() throws Exception {
+        return transact(TRANSACTION_SYNC_STATUS, 0);
+    }
+
+    private static int transact(int code, int action) throws Exception {
         IBinder binder = (IBinder) serviceManagerGet("voiceinteraction");
         if (binder == null) {
             throw new IllegalStateException("voiceinteraction service unavailable");
@@ -41,12 +53,12 @@ public final class AssistBridgeClient {
         android.os.Parcel reply = android.os.Parcel.obtain();
         try {
             data.writeInt(action);
-            boolean handled = binder.transact(TRANSACTION_SELF_TEST, data, reply, 0);
+            boolean handled = binder.transact(code, data, reply, 0);
             if (!handled) {
                 throw new IllegalStateException("system_server hook not active");
             }
             reply.readException();
-            return reply.readInt() == 1;
+            return reply.readInt();
         } finally {
             data.recycle();
             reply.recycle();

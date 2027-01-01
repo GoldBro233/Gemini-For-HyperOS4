@@ -27,6 +27,13 @@ public final class ModuleConfig {
 
     private ModuleConfig() {}
 
+    // Only system_server uses the hook getters. Never query SettingsProvider inside its own hook.
+    private static volatile GestureAvailability gestures;
+
+    public static void updateGestures(GestureAvailability available) {
+        gestures = available;
+    }
+
     public static final String KEY_MODULE_ENABLED = "module_enabled";
     public static final String KEY_POWER_KEY_ENABLED = "power_key_enabled";
     public static final String KEY_ALLOW_LOCKSCREEN = "allow_lockscreen_power_key";
@@ -98,7 +105,7 @@ public final class ModuleConfig {
     }
 
     public static boolean isThreeFingerEnabled(XposedModule module) {
-        return isModuleEnabled(module)
+        return gestures != null && gestures.threeFinger && isModuleEnabled(module)
                 && getBool(module, KEY_THREE_FINGER_ENABLED, DEFAULT_THREE_FINGER_ENABLED);
     }
 
@@ -111,10 +118,12 @@ public final class ModuleConfig {
     }
 
     public static GestureAction getNavigationBarAction(XposedModule module) {
+        if (gestures == null || !gestures.navigation) return GestureAction.SYSTEM;
         return getGestureAction(module, KEY_NAVIGATION_BAR_ACTION, DEFAULT_NAVIGATION_BAR_ACTION);
     }
 
     public static GestureAction getTwoFingerAction(XposedModule module) {
+        if (gestures == null || !gestures.twoFinger) return GestureAction.SYSTEM;
         return getGestureAction(module, KEY_TWO_FINGER_ACTION, DEFAULT_TWO_FINGER_ACTION);
     }
 

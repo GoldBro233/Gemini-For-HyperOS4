@@ -9,6 +9,7 @@ import static top.goldbro.gemini4hyper.hooks.HookUtil.setField;
 import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.app.KeyguardManager;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -32,6 +33,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.json.JSONException;
 
@@ -46,15 +48,18 @@ public final class GeminiLauncher {
                     + "$VoiceInteractionManagerServiceStub";
     private static final String GREEZE_SERVICE = "com.miui.server.greeze.GreezeManagerService";
     private static final String GOOGLE_SEARCH_PROCESS = Constants.GSB_PKG + ":search";
+    private static final ComponentName GEMINI_FLOATY = new ComponentName(Constants.GSB_PKG,
+            "com.google.android.apps.search.assistant.surfaces.voice.robin.ui.floaty.activity.FloatyActivity");
 
     private static final long VIS_RESET_TIMEOUT_MS = 800L;
     private static final long VIS_RESET_POLL_MS = 25L;
     // Gemini appears within 100 ms, or about 400 ms after a cold start. The Google App rejects a
     // second request that arrives too soon (seen at 158 ms, not at 435 ms), so leave a margin.
     private static final long CHECK_DELAY_MS = 500L;
-    private static final long COLD_START_CHECK_DELAY_MS = 1000L;
+    static final long COLD_START_CHECK_DELAY_MS = 1000L;
     private static final long CHECK_POLL_MS = 100L;
-    private static final Object CHECK_TOKEN = new Object();
+    // Invalidating callbacks alone misses launches still queued or inside the voice service.
+    private static final AtomicLong LAUNCH_ID = new AtomicLong();
 
     private static ClassLoader sClassLoader;
 
@@ -75,33 +80,63 @@ public final class GeminiLauncher {
             }
             Method onTransact = findMethod(
                     stub, "onTransact", int.class, Parcel.class, Parcel.class, int.class);
-            module.hook(onTransact).intercept(chain ->
-                    (Integer) chain.getArg(0) == AssistBridgeClient.TRANSACTION_SELF_TEST
-                            && isCalledByModule()
-                            ? (Object) runSelfTest(module, chain)
-                            : chain.proceed());
+            module.hook(onTransact).intercept(chain -> {
+                int code = (Integer) chain.getArg(0);
+                if ((code != AssistBridgeClient.TRANSACTION_SELF_TEST
+                        && code != AssistBridgeClient.TRANSACTION_SYNC_STATUS) || !isCalledByModule()) {
+                    return chain.proceed();
+                }
+                int result = code == AssistBridgeClient.TRANSACTION_SYNC_STATUS
+                        ? ConfigSync.syncStatus() : runSelfTest(module, chain) ? 1 : 0;
+                Parcel reply = (Parcel) chain.getArg(2);
+                reply.writeNoException();
+                reply.writeInt(result);
+                return true;
+            });
         } catch (Throwable t) {
             logError(module, "voice interaction hook failed", t);
         }
     }
 
+    static void cancelPendingLaunch() {
+        LAUNCH_ID.incrementAndGet();
+    }
+
+    static boolean postLaunch(XposedModule module, String source, Runnable onFailure) {
+        long id = LAUNCH_ID.incrementAndGet();
+        return HookUtil.worker().post(() -> {
+            if (!launch(module, source, id) && onFailure != null && id == LAUNCH_ID.get()) {
+                onFailure.run();
+            }
+        });
+    }
+
     /** Returns whether the system accepted the request. */
     static boolean launch(XposedModule module, String source) {
-        if (!ModuleConfig.isGeminiEnabled(module)) return false;
+        return launch(module, source, LAUNCH_ID.incrementAndGet());
+    }
+
+    private static boolean launch(XposedModule module, String source, long id) {
+        if (id != LAUNCH_ID.get() || !ModuleConfig.isGeminiEnabled(module)) return false;
         Context ctx = HookUtil.systemContext();
         long token = Binder.clearCallingIdentity();
         try {
             ensureGoogleAssistant(module, ctx);
             boolean locked = isKeyguardLocked(ctx);
             boolean coldStart = isGoogleSearchProcessDead(ctx);
+            boolean screenWasOn = isScreenOn(ctx);
+            if (id != LAUNCH_ID.get()) return false;
             if (!AssistBridgeClient.showVoiceInteractionSession(source, !locked)) {
                 log(module, "Gemini session rejected (source=" + source + ")");
                 return false;
             }
             log(module, "Gemini session requested (source=" + source
                     + (coldStart ? ", cold start" : "") + (locked ? ", keyguard" : "") + ")");
-            scheduleCheck(module, ctx, coldStart ? COLD_START_CHECK_DELAY_MS : CHECK_DELAY_MS);
-            vibrate(module, ctx);
+            if (id == LAUNCH_ID.get()) {
+                scheduleCheck(module, ctx, id, screenWasOn,
+                        coldStart ? COLD_START_CHECK_DELAY_MS : CHECK_DELAY_MS);
+                vibrate(module, ctx);
+            }
             return true;
         } catch (Throwable t) {
             logError(module, "Gemini launch failed (source=" + source + ")", t);
@@ -229,29 +264,32 @@ public final class GeminiLauncher {
      * long freeze. Watches during the whole delay rather than looking once at its end, so that
      * Gemini does not come back after the user has already closed it or turned the screen off.
      */
-    private static void scheduleCheck(XposedModule module, Context ctx, long delayMs) {
+    private static void scheduleCheck(XposedModule module, Context ctx, long id,
+            boolean screenWasOn, long delayMs) {
         Handler worker = HookUtil.worker();
-        boolean screenWasOn = isScreenOn(ctx);
         long deadline = SystemClock.uptimeMillis() + delayMs;
-        // Only the latest request needs watching.
-        worker.removeCallbacksAndMessages(CHECK_TOKEN);
         worker.postDelayed(new Runnable() {
+            private boolean seenScreenOn = screenWasOn;
+
             @Override
             public void run() {
                 try {
-                    if (isGoogleAppOnTop(ctx) || screenWasOn && !isScreenOn(ctx)) return;
+                    if (id != LAUNCH_ID.get() || isGeminiOnTop(ctx)) return;
+                    if (isScreenOn(ctx)) seenScreenOn = true;
+                    else if (seenScreenOn) return;
                     if (SystemClock.uptimeMillis() < deadline) {
-                        worker.postDelayed(this, CHECK_TOKEN, CHECK_POLL_MS);
+                        worker.postDelayed(this, CHECK_POLL_MS);
                         return;
                     }
-                    boolean accepted = AssistBridgeClient.showVoiceInteractionSession(
-                            "RETRY", !isKeyguardLocked(ctx));
+                    boolean locked = isKeyguardLocked(ctx);
+                    if (!ModuleConfig.isGeminiEnabled(module) || id != LAUNCH_ID.get()) return;
+                    boolean accepted = AssistBridgeClient.showVoiceInteractionSession("RETRY", !locked);
                     log(module, "Gemini did not appear; session requested again: " + accepted);
                 } catch (Throwable t) {
                     logError(module, "Gemini check failed", t);
                 }
             }
-        }, CHECK_TOKEN, CHECK_POLL_MS);
+        }, CHECK_POLL_MS);
     }
 
     private static boolean isScreenOn(Context ctx) {
@@ -259,11 +297,10 @@ public final class GeminiLauncher {
     }
 
     @SuppressWarnings("deprecation")
-    private static boolean isGoogleAppOnTop(Context ctx) {
+    private static boolean isGeminiOnTop(Context ctx) {
         List<ActivityManager.RunningTaskInfo> tasks =
                 ctx.getSystemService(ActivityManager.class).getRunningTasks(1);
-        return !tasks.isEmpty() && tasks.get(0).topActivity != null
-                && Constants.GSB_PKG.equals(tasks.get(0).topActivity.getPackageName());
+        return !tasks.isEmpty() && GEMINI_FLOATY.equals(tasks.get(0).topActivity);
     }
 
     // Executes inside system_server using system_server's own Context (which holds VIBRATE).
@@ -275,7 +312,7 @@ public final class GeminiLauncher {
         }
     }
 
-    // ---- self-test ----
+    // ---- settings bridge ----
 
     private static boolean isCalledByModule() {
         int uid = Binder.getCallingUid();
@@ -291,12 +328,10 @@ public final class GeminiLauncher {
     /** Lets the settings screen open Gemini or Circle to Search without hidden APIs. */
     private static boolean runSelfTest(XposedModule module, Chain chain) {
         int action = ((Parcel) chain.getArg(1)).readInt();
-        boolean ok = action == AssistBridgeClient.SELF_TEST_CIRCLE_TO_SEARCH
-                ? CircleToSearchHooker.trigger(module)
-                : launch(module, "MODULE_SELF_TEST");
-        Parcel reply = (Parcel) chain.getArg(2);
-        reply.writeNoException();
-        reply.writeInt(ok ? 1 : 0);
-        return true;
+        if (action == AssistBridgeClient.SELF_TEST_CIRCLE_TO_SEARCH) {
+            cancelPendingLaunch();
+            return CircleToSearchHooker.trigger(module);
+        }
+        return launch(module, "MODULE_SELF_TEST");
     }
 }

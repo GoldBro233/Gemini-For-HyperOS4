@@ -1,5 +1,6 @@
 package top.goldbro.gemini4hyper.ui
 
+import android.app.Application
 import android.content.ComponentName
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -35,11 +36,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,13 +54,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.viewModelScope
 import top.goldbro.gemini4hyper.AssistBridgeClient
 import top.goldbro.gemini4hyper.Constants
+import top.goldbro.gemini4hyper.GestureAvailability
 import top.goldbro.gemini4hyper.ModuleConfig
 import top.goldbro.gemini4hyper.ModuleConfig.GestureAction
 import top.goldbro.gemini4hyper.R
 import io.github.libxposed.service.HookedTarget
+import io.github.libxposed.service.HotReloadResult
 import io.github.libxposed.service.XposedService
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -82,10 +90,13 @@ import top.yukonga.miuix.kmp.theme.ThemeController
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.window.WindowDialog
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Native HyperOS MIUIX Compose settings screen backed by libxposed API 102 RemotePreferences.
@@ -93,12 +104,8 @@ import kotlinx.coroutines.delay
 class SettingsActivity : ComponentActivity() {
 
     companion object {
-        private const val HOT_RELOAD_TIMEOUT_MS = 3000L
         private const val LAUNCHER_ALIAS_CLASS =
             "top.goldbro.gemini4hyper.ui.SettingsLauncherAlias"
-        /** Key and gesture functions that HyperOS runs by starting XiaoAi. */
-        private val XIAOAI_FUNCTIONS =
-            setOf("launch_voice_assistant", "launch_xiaoai_screen_identification", "launch_ai_memory")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,173 +137,100 @@ class SettingsActivity : ComponentActivity() {
             PackageManager.COMPONENT_ENABLED_STATE_DISABLED
     }.getOrDefault(false)
 
-    internal fun setLauncherIconHidden(hide: Boolean) {
-        runCatching {
-            val cn = ComponentName(this, LAUNCHER_ALIAS_CLASS)
-            val state = if (hide) {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            }
-            packageManager.setComponentEnabledSetting(cn, state, PackageManager.DONT_KILL_APP)
-        }.onFailure { err ->
-            Toast.makeText(this, err.message ?: err.toString(), Toast.LENGTH_SHORT).show()
+    internal fun setLauncherIconHidden(hide: Boolean): Boolean = runCatching {
+        val cn = ComponentName(this, LAUNCHER_ALIAS_CLASS)
+        val state = if (hide) {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
         }
-    }
+        packageManager.setComponentEnabledSetting(cn, state, PackageManager.DONT_KILL_APP)
+    }.onFailure { err ->
+        Toast.makeText(this, err.message ?: err.toString(), Toast.LENGTH_SHORT).show()
+    }.isSuccess
+}
 
-    /** Everything that keeps Gemini or Circle to Search from working, empty when all is well. */
-    internal fun findProblems(service: XposedService, needsGoogleAssistant: Boolean): List<String> {
-        val problems = mutableListOf<String>()
-        val missing = Constants.REQUIRED_SCOPE.toSet() - service.scope.toSet()
-        val loaded = runsInSystemServer(service)
-        if (missing.isNotEmpty()) {
-            problems += getString(R.string.problem_scope, missing.joinToString("\n"))
-        } else if (!loaded) {
-            problems += getString(R.string.problem_not_loaded)
-        }
-        if (googleAppVersion() == null) {
-            problems += getString(R.string.problem_no_google_app)
-        }
-        // system_server is what switches the assistant, so before it loads the module this is no news.
-        if (needsGoogleAssistant && loaded) {
-            val assistant = Settings.Secure.getString(contentResolver, Constants.SECURE_VOICE_INTERACT)
-            if (assistant != Constants.GSB_ASSIST_SERVICE) {
-                problems += getString(R.string.problem_assistant)
+/** A test or reload belongs to the settings task, not to one instance of the activity. */
+internal class SettingsTasks(private val app: Application) : AndroidViewModel(app) {
+    var busy by mutableStateOf(false)
+        private set
+
+    private fun runTask(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                action()
+            } finally {
+                busy = false
             }
         }
-        return problems
     }
 
-    /** False from installing the module until the restart that loads it into system_server. */
-    private fun runsInSystemServer(service: XposedService): Boolean =
-        service.runningTargets.any {
-            it.uid == Process.SYSTEM_UID &&
-                (it.state == HookedTarget.State.UP_TO_DATE || it.state == HookedTarget.State.RELOADING)
+    fun triggerHotReloadAll(service: XposedService) = runTask {
+        val targets = withContext(Dispatchers.IO) {
+            try {
+                service.runningTargets
+            } catch (_: UnsupportedOperationException) {
+                null
+            } catch (_: XposedService.ServiceException) {
+                emptyList()
+            }
         }
-
-    /** Whether the phone uses gestures, with a gesture line, rather than navigation buttons. */
-    internal fun usesGestureNavigation(): Boolean =
-        Settings.Global.getInt(contentResolver, "force_fsg_nav_bar", 0) != 0
-
-    /**
-     * Why HyperOS does not hand a long press of the gesture line or home button to XiaoAi, or null
-     * if it does. The module can only take over what XiaoAi would receive.
-     */
-    @StringRes
-    internal fun findNavigationBarProblem(): Int? {
-        if (!usesGestureNavigation()) {
-            return R.string.home_key_long_press_off.takeUnless { startsXiaoAi("long_press_home_key") }
+        if (targets == null) {
+            Toast.makeText(app, R.string.problem_framework_version, Toast.LENGTH_LONG).show()
+            return@runTask
         }
-        val longPress = Settings.Secure.getString(contentResolver, "NavLongPress")
-        return when {
-            Settings.Global.getInt(contentResolver, "hide_gesture_line", 0) != 0 ->
-                R.string.navigation_bar_hidden
-            // Unset means the default, which is XiaoAi. Its functions are all named VoiceAssistant*.
-            longPress != null && !longPress.startsWith("VoiceAssistant") ->
-                R.string.navigation_bar_long_press_off
-            else -> null
+        if (targets.isEmpty()) {
+            Toast.makeText(app, R.string.toast_hot_reload_none, Toast.LENGTH_SHORT).show()
+            return@runTask
         }
-    }
-
-    @StringRes
-    internal fun findTwoFingerProblem(): Int? =
-        R.string.two_finger_off.takeUnless { startsXiaoAi("two_gesture_long_press") }
-
-    @StringRes
-    internal fun findThreeFingerProblem(): Int? =
-        R.string.three_finger_off.takeUnless { startsXiaoAi("three_gesture_up") }
-
-    private fun startsXiaoAi(gesture: String): Boolean =
-        Settings.System.getString(contentResolver, gesture) in XIAOAI_FUNCTIONS
-
-    internal fun googleAppVersion(): String? = try {
-        packageManager.getPackageInfo(Constants.GSB_PKG, 0).versionName.orEmpty().substringBefore(".ve")
-    } catch (_: PackageManager.NameNotFoundException) {
-        null
-    }
-
-    internal fun triggerHotReloadAll(service: XposedService, onBusyChanged: (Boolean) -> Unit) {
-        val targets = runCatching { service.runningTargets }.getOrNull()
-        if (targets.isNullOrEmpty()) {
-            Toast.makeText(this, R.string.toast_hot_reload_none, Toast.LENGTH_SHORT).show()
-            return
-        }
-        onBusyChanged(true)
         val total = targets.size
-        val completed = AtomicInteger(0)
-        val succeeded = AtomicInteger(0)
-        val finished = AtomicBoolean(false)
-        val mainHandler = Handler(Looper.getMainLooper())
-
-        val finishAction = Runnable {
-            if (!finished.compareAndSet(false, true)) return@Runnable
-            if (isFinishing || isDestroyed) return@Runnable
-            onBusyChanged(false)
-            val done = completed.get()
-            val ok = succeeded.get()
-            val msg = if (done < total) {
-                getString(R.string.toast_hot_reload_partial, ok, total, total - done)
-            } else {
-                getString(R.string.toast_hot_reload_result, ok, total)
-            }
-            Toast.makeText(
-                this,
-                msg,
-                if (done < total) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-            ).show()
-        }
-        mainHandler.postDelayed(finishAction, HOT_RELOAD_TIMEOUT_MS)
-
-        for (target in targets) {
-            try {
-                service.hotReloadModule(target, null) { _, result ->
-                    if (result.status() == io.github.libxposed.service.HotReloadResult.Status.SUCCEEDED) {
-                        succeeded.incrementAndGet()
-                    }
-                    if (completed.incrementAndGet() >= total) {
-                        mainHandler.removeCallbacks(finishAction)
-                        runOnUiThread(finishAction)
+        val results = Channel<Boolean>(total)
+        var done = 0
+        var ok = 0
+        withTimeoutOrNull(3000L) {
+            withContext(Dispatchers.IO) {
+                for (target in targets) {
+                    try {
+                        service.hotReloadModule(target, null) { _, result ->
+                            results.trySend(result.status() == HotReloadResult.Status.SUCCEEDED)
+                        }
+                    } catch (_: RuntimeException) {
+                        // The framework can reject a target that exited after the snapshot.
+                        results.trySend(false)
                     }
                 }
-            } catch (_: Throwable) {
-                if (completed.incrementAndGet() >= total) {
-                    mainHandler.removeCallbacks(finishAction)
-                    runOnUiThread(finishAction)
-                }
+            }
+            repeat(total) {
+                if (results.receive()) ok++
+                done++
             }
         }
+        val msg = if (done < total) {
+            app.getString(R.string.toast_hot_reload_partial, ok, total, total - done)
+        } else {
+            app.getString(R.string.toast_hot_reload_result, ok, total)
+        }
+        Toast.makeText(app, msg, if (done < total) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
 
-    internal fun triggerSelfTest(circleToSearch: Boolean, onBusyChanged: (Boolean) -> Unit) {
-        onBusyChanged(true)
-        Thread({
+    fun triggerSelfTest(action: Int) = runTask {
+        val error = withContext(Dispatchers.IO) {
             try {
-                val action = if (circleToSearch) {
-                    AssistBridgeClient.SELF_TEST_CIRCLE_TO_SEARCH
-                } else {
-                    AssistBridgeClient.SELF_TEST_GEMINI
-                }
-                val ok = AssistBridgeClient.invokeSelfTestViaBinder(action)
-                if (!ok) {
-                    showToast(getString(R.string.toast_test_failed, "returned false"))
-                }
-            } catch (t: Throwable) {
-                showToast(getString(R.string.toast_test_failed, t.message ?: t.toString()))
+                if (AssistBridgeClient.invokeSelfTestViaBinder(action)) null else "returned false"
+            } catch (e: Exception) {
+                e.message ?: e.toString()
             }
-            runOnUiThread { onBusyChanged(false) }
-        }, "GeminiMi-SelfTest").start()
-    }
-
-    private fun showToast(msg: String) {
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed) {
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-            }
+        }
+        if (error != null) {
+            Toast.makeText(app, app.getString(R.string.toast_test_failed, error), Toast.LENGTH_SHORT).show()
         }
     }
 }
 
 internal data class SettingsUiState(
+    val gestures: GestureAvailability,
     val moduleEnabled: Boolean = ModuleConfig.DEFAULT_MODULE_ENABLED,
     val powerKeyEnabled: Boolean = ModuleConfig.DEFAULT_POWER_KEY_ENABLED,
     val allowLockscreen: Boolean = ModuleConfig.DEFAULT_ALLOW_LOCKSCREEN,
@@ -310,16 +244,21 @@ internal data class SettingsUiState(
     val spoofEnabled: Boolean = ModuleConfig.DEFAULT_SPOOF_ENABLED,
     val verboseLogging: Boolean = ModuleConfig.DEFAULT_VERBOSE_LOGGING
 ) {
+    // Keep the selected actions intact when HyperOS temporarily stops sending a gesture.
+    private fun hasGesture(action: GestureAction) =
+        (gestures.navigation && navigationBarAction == action) ||
+            (gestures.twoFinger && twoFingerAction == action)
+
     val geminiEnabled
-        get() = moduleEnabled && (powerKeyEnabled || voiceEntriesEnabled || threeFingerEnabled ||
-            navigationBarAction == GestureAction.GEMINI || twoFingerAction == GestureAction.GEMINI)
+        get() = moduleEnabled && (powerKeyEnabled || voiceEntriesEnabled ||
+            (gestures.threeFinger && threeFingerEnabled) || hasGesture(GestureAction.GEMINI))
 
     val circleToSearchEnabled
-        get() = moduleEnabled && (navigationBarAction == GestureAction.CIRCLE_TO_SEARCH ||
-            twoFingerAction == GestureAction.CIRCLE_TO_SEARCH)
+        get() = moduleEnabled && hasGesture(GestureAction.CIRCLE_TO_SEARCH)
 
     companion object {
-        fun readFrom(prefs: SharedPreferences) = SettingsUiState(
+        fun readFrom(prefs: SharedPreferences, gestures: GestureAvailability) = SettingsUiState(
+            gestures = gestures,
             moduleEnabled = prefs.getBoolean(
                 ModuleConfig.KEY_MODULE_ENABLED, ModuleConfig.DEFAULT_MODULE_ENABLED
             ),
@@ -361,21 +300,33 @@ private fun SettingsApp(activity: SettingsActivity, isDark: Boolean) {
     var service by remember { mutableStateOf<XposedService?>(null) }
     var prefs by remember { mutableStateOf<SharedPreferences?>(null) }
     var prefsError by remember { mutableStateOf<String?>(null) }
-    var config by remember { mutableStateOf(SettingsUiState()) }
+    val resolver = activity.application.contentResolver
+    var config by remember { mutableStateOf(SettingsUiState(GestureAvailability.read(resolver))) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    // Kept here because leaving the advanced screen does not end a test or reload.
-    var busy by remember { mutableStateOf(false) }
+    val tasks = remember(activity) { ViewModelProvider(activity)[SettingsTasks::class.java] }
+    val scope = rememberCoroutineScope()
+
+    LifecycleResumeEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                config = config.copy(gestures = GestureAvailability.read(resolver))
+            }
+        }
+        GestureAvailability.observe(resolver, observer)
+        observer.onChange(false)
+        onPauseOrDispose { resolver.unregisterContentObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         val listener = XposedServiceBridge.Listener { bound ->
-            activity.runOnUiThread {
+            scope.launch(Dispatchers.Main.immediate) {
                 val result = bound?.let {
                     runCatching { it.getRemotePreferences(Constants.PREFS_GROUP) }
                 }
                 service = bound
                 prefs = result?.getOrNull()
                 prefsError = result?.exceptionOrNull()?.toString()
-                prefs?.let { config = SettingsUiState.readFrom(it) }
+                prefs?.let { config = SettingsUiState.readFrom(it, config.gestures) }
             }
         }
         XposedServiceBridge.addListener(listener)
@@ -385,7 +336,7 @@ private fun SettingsApp(activity: SettingsActivity, isDark: Boolean) {
     val edit: (SharedPreferences.Editor.() -> Unit) -> Unit = { change ->
         prefs?.let {
             it.edit().apply(change).apply()
-            config = SettingsUiState.readFrom(it)
+            config = SettingsUiState.readFrom(it, config.gestures)
         }
     }
 
@@ -394,14 +345,13 @@ private fun SettingsApp(activity: SettingsActivity, isDark: Boolean) {
         AdvancedScreen(
             activity = activity,
             service = service.takeIf { prefs != null },
-            busy = busy,
-            onBusyChanged = { busy = it },
+            tasks = tasks,
             config = config,
             edit = edit,
             onReset = {
                 prefs?.let {
                     ModuleConfig.resetToDefaults(it)
-                    config = SettingsUiState.readFrom(it)
+                    config = SettingsUiState.readFrom(it, config.gestures)
                 }
             },
             onBack = { showAdvanced = false }
@@ -413,6 +363,7 @@ private fun SettingsApp(activity: SettingsActivity, isDark: Boolean) {
             service = service,
             prefsError = prefsError,
             connected = prefs != null,
+            busy = tasks.busy,
             config = config,
             edit = edit,
             onOpenAdvanced = { showAdvanced = true }
@@ -427,20 +378,23 @@ private fun MainScreen(
     service: XposedService?,
     prefsError: String?,
     connected: Boolean,
+    busy: Boolean,
     config: SettingsUiState,
     edit: (SharedPreferences.Editor.() -> Unit) -> Unit,
     onOpenAdvanced: () -> Unit
 ) {
     val moduleOn = connected && config.moduleEnabled
     val powerKeyOn = moduleOn && config.powerKeyEnabled
-    val resumeCount = rememberResumeCount()
-    val gestureNavigation = remember(resumeCount) { activity.usesGestureNavigation() }
-    val navigationBarProblem = remember(resumeCount) { activity.findNavigationBarProblem() }
-    val twoFingerProblem = remember(resumeCount) { activity.findTwoFingerProblem() }
-    val threeFingerProblem = remember(resumeCount) { activity.findThreeFingerProblem() }
+    val gestures = config.gestures
+    val navigationBarProblem = when {
+        gestures.navigation -> null
+        !gestures.gestureNavigation -> R.string.home_key_long_press_off
+        gestures.lineHidden -> R.string.navigation_bar_hidden
+        else -> R.string.navigation_bar_long_press_off
+    }
 
     SettingsPage(title = stringResource(R.string.app_name)) {
-        StatusCard(activity, isDark, service, prefsError, config)
+        StatusCard(activity.application, isDark, service, prefsError, config, busy)
         Spacer(modifier = Modifier.height(12.dp))
         SettingsCard {
             SwitchPreference(
@@ -498,7 +452,7 @@ private fun MainScreen(
                 onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_VOICE_ENTRIES_ENABLED, it) } }
             )
             GesturePreference(
-                title = if (gestureNavigation) R.string.pref_navigation_bar else R.string.pref_home_key,
+                title = if (gestures.gestureNavigation) R.string.pref_navigation_bar else R.string.pref_home_key,
                 action = config.navigationBarAction,
                 problem = navigationBarProblem,
                 enabled = moduleOn,
@@ -507,15 +461,17 @@ private fun MainScreen(
             GesturePreference(
                 title = R.string.pref_two_finger,
                 action = config.twoFingerAction,
-                problem = twoFingerProblem,
+                problem = R.string.two_finger_off.takeUnless { gestures.twoFinger },
                 enabled = moduleOn,
                 onSelected = { edit { putString(ModuleConfig.KEY_TWO_FINGER_ACTION, it.name) } }
             )
             SwitchPreference(
                 title = stringResource(R.string.pref_three_finger),
-                summary = stringResource(threeFingerProblem ?: R.string.pref_three_finger_desc),
+                summary = stringResource(
+                    if (gestures.threeFinger) R.string.pref_three_finger_desc else R.string.three_finger_off
+                ),
                 checked = config.threeFingerEnabled,
-                enabled = moduleOn && threeFingerProblem == null,
+                enabled = moduleOn && gestures.threeFinger,
                 onCheckedChange = { edit { putBoolean(ModuleConfig.KEY_THREE_FINGER_ENABLED, it) } }
             )
         }
@@ -564,8 +520,7 @@ private fun GesturePreference(
 private fun AdvancedScreen(
     activity: SettingsActivity,
     service: XposedService?,
-    busy: Boolean,
-    onBusyChanged: (Boolean) -> Unit,
+    tasks: SettingsTasks,
     config: SettingsUiState,
     edit: (SharedPreferences.Editor.() -> Unit) -> Unit,
     onReset: () -> Unit,
@@ -574,6 +529,7 @@ private fun AdvancedScreen(
     var hideIcon by remember { mutableStateOf(activity.isLauncherIconHidden()) }
     var confirmReset by remember { mutableStateOf(false) }
     val connected = service != null
+    val busy = tasks.busy
 
     SettingsPage(title = stringResource(R.string.section_advanced), onBack = onBack) {
         SettingsCard {
@@ -589,8 +545,7 @@ private fun AdvancedScreen(
                 summary = stringResource(R.string.pref_hide_launcher_icon_desc),
                 checked = hideIcon,
                 onCheckedChange = {
-                    activity.setLauncherIconHidden(it)
-                    hideIcon = activity.isLauncherIconHidden()
+                    if (activity.setLauncherIconHidden(it)) hideIcon = it
                 }
             )
         }
@@ -600,18 +555,18 @@ private fun AdvancedScreen(
             ArrowPreference(
                 title = stringResource(R.string.action_test_gemini),
                 enabled = connected && !busy && config.geminiEnabled,
-                onClick = { activity.triggerSelfTest(circleToSearch = false, onBusyChanged) }
+                onClick = { tasks.triggerSelfTest(AssistBridgeClient.SELF_TEST_GEMINI) }
             )
             ArrowPreference(
                 title = stringResource(R.string.action_test_cs),
                 enabled = connected && !busy && config.circleToSearchEnabled,
-                onClick = { activity.triggerSelfTest(circleToSearch = true, onBusyChanged) }
+                onClick = { tasks.triggerSelfTest(AssistBridgeClient.SELF_TEST_CIRCLE_TO_SEARCH) }
             )
             ArrowPreference(
                 title = stringResource(R.string.action_hot_reload),
                 summary = stringResource(R.string.action_hot_reload_desc),
                 enabled = connected && !busy,
-                onClick = { service?.let { activity.triggerHotReloadAll(it, onBusyChanged) } }
+                onClick = { service?.let(tasks::triggerHotReloadAll) }
             )
             SwitchPreference(
                 title = stringResource(R.string.pref_verbose_logging),
@@ -648,8 +603,13 @@ private fun AdvancedScreen(
                 text = stringResource(R.string.action_reset),
                 onClick = {
                     confirmReset = false
-                    onReset()
-                    Toast.makeText(activity, R.string.toast_reset_done, Toast.LENGTH_SHORT).show()
+                    if (connected) {
+                        onReset()
+                        if (activity.setLauncherIconHidden(false)) {
+                            hideIcon = false
+                            Toast.makeText(activity, R.string.toast_reset_done, Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 },
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 modifier = Modifier.weight(1f)
@@ -658,96 +618,129 @@ private fun AdvancedScreen(
     }
 }
 
-/** Changes on every resume, to read again what may change while this screen is in the background. */
-@Composable
-private fun rememberResumeCount(): Int {
-    var count by remember { mutableIntStateOf(0) }
-    LifecycleResumeEffect(Unit) {
-        count++
-        onPauseOrDispose {}
-    }
-    return count
-}
+private class ModuleStatus(@StringRes val title: Int, val detail: String)
 
-/** Changes whenever the system assistant does, which system_server also does on its own. */
-@Composable
-private fun rememberAssistantChangeCount(activity: SettingsActivity): Int {
-    var count by remember { mutableIntStateOf(0) }
-    DisposableEffect(activity) {
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
-                count++
-            }
-        }
-        activity.contentResolver.registerContentObserver(
-            Settings.Secure.getUriFor(Constants.SECURE_VOICE_INTERACT), false, observer
-        )
-        onDispose { activity.contentResolver.unregisterContentObserver(observer) }
-    }
-    return count
-}
-
-private class ModuleStatus(val framework: String, val problems: List<String>)
-
-/** How long system_server gets to switch the assistant before a wrong one counts as a problem. */
+private const val SYNC_POLL_MS = 250L
+private const val SYNC_TIMEOUT_MS = 3000L
 private const val ASSISTANT_SWITCH_MS = 1000L
+
+/** Allow the remote preference notification to arrive, then wait for an actual apply result. */
+private suspend fun syncProblem(app: Application, service: XposedService, needsAssistant: Boolean): Int? {
+    for (elapsed in SYNC_POLL_MS..SYNC_TIMEOUT_MS step SYNC_POLL_MS) {
+        delay(SYNC_POLL_MS)
+        val targets = service.runningTargets
+        if (targets.none { it.uid == Process.SYSTEM_UID && it.state == HookedTarget.State.UP_TO_DATE }) {
+            if (targets.any { it.uid == Process.SYSTEM_UID && it.state == HookedTarget.State.RELOADING }) {
+                continue
+            }
+            return R.string.problem_not_loaded
+        }
+        val sync = try {
+            AssistBridgeClient.getSyncStatus()
+        } catch (_: Exception) {
+            return R.string.problem_sync_unknown
+        }
+        when (sync) {
+            AssistBridgeClient.SYNC_PENDING -> continue
+            AssistBridgeClient.SYNC_FAILED -> return R.string.problem_sync_failed
+            AssistBridgeClient.SYNC_OK -> {
+                if (!needsAssistant) return null
+                val assistant = Settings.Secure.getString(app.contentResolver, Constants.SECURE_VOICE_INTERACT)
+                if (assistant == Constants.GSB_ASSIST_SERVICE) return null
+                // A previous OK can race a new request to switch the assistant to Google.
+                if (elapsed >= ASSISTANT_SWITCH_MS) return R.string.problem_assistant
+            }
+            else -> return R.string.problem_sync_unknown
+        }
+    }
+    return R.string.problem_sync_unknown
+}
+
+private suspend fun readStatus(
+    app: Application,
+    service: XposedService,
+    config: SettingsUiState
+): ModuleStatus {
+    val problems = mutableListOf<String>()
+    val missing = Constants.REQUIRED_SCOPE.filterNot(service.scope::contains)
+    if (missing.isNotEmpty()) {
+        problems += app.getString(R.string.problem_scope, missing.joinToString("\n"))
+    }
+    syncProblem(app, service, config.geminiEnabled)?.let { problems += app.getString(it) }
+    var version = ""
+    if (config.moduleEnabled) {
+        try {
+            val google = app.packageManager.getPackageInfo(Constants.GSB_PKG, 0)
+            if (google.applicationInfo?.enabled != true) {
+                problems += app.getString(R.string.problem_google_app_disabled)
+            }
+            version = google.versionName.orEmpty().substringBefore(".ve")
+        } catch (_: PackageManager.NameNotFoundException) {
+            problems += app.getString(R.string.problem_no_google_app)
+        }
+        if (config.circleToSearchEnabled && !config.spoofEnabled) {
+            problems += app.getString(R.string.problem_spoof_disabled)
+        }
+    }
+    return when {
+        problems.isNotEmpty() -> ModuleStatus(R.string.status_problem, problems.joinToString("\n"))
+        !config.moduleEnabled -> ModuleStatus(R.string.status_disabled, app.getString(R.string.status_disabled_desc))
+        else -> ModuleStatus(
+            R.string.status_ok,
+            app.getString(R.string.status_ok_desc, "${service.frameworkName} ${service.frameworkVersion}", version)
+        )
+    }
+}
 
 @Composable
 private fun StatusCard(
-    activity: SettingsActivity,
+    app: Application,
     isDark: Boolean,
     service: XposedService?,
     prefsError: String?,
-    config: SettingsUiState
+    config: SettingsUiState,
+    busy: Boolean
 ) {
-    val resumeCount = rememberResumeCount()
-    val assistantChangeCount = rememberAssistantChangeCount(activity)
-    // Off takes effect at once, so that turning it back on right away waits again.
-    val geminiSettled by produceState(config.geminiEnabled, config.geminiEnabled) {
-        if (config.geminiEnabled) delay(ASSISTANT_SWITCH_MS)
-        value = config.geminiEnabled
-    }
-    val needsGoogleAssistant = config.geminiEnabled && geminiSettled
-    val status = remember(service, needsGoogleAssistant, resumeCount, assistantChangeCount) {
-        try {
-            service?.let {
-                ModuleStatus(
-                    "${it.frameworkName} ${it.frameworkVersion}",
-                    activity.findProblems(it, needsGoogleAssistant)
-                )
+    var revision by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(app) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                revision++
             }
-        } catch (_: XposedService.ServiceException) {
-            // LSPosed went away before onServiceDied reported it.
-            null
         }
+        app.contentResolver.registerContentObserver(
+            Settings.Secure.getUriFor(Constants.SECURE_VOICE_INTERACT), false, observer
+        )
+        revision++
+        onPauseOrDispose { app.contentResolver.unregisterContentObserver(observer) }
     }
 
-    val ok = if (isDark) Color(0xFF36D167) else Color(0xFF26A44E)
-    val warning = if (isDark) Color(0xFFFFB21D) else Color(0xFFC38000)
-    val (color, title, detail) = when {
-        status == null -> Triple(
-            warning,
-            stringResource(R.string.status_inactive),
-            stringResource(R.string.status_inactive_desc)
-        )
-        prefsError != null -> Triple(warning, stringResource(R.string.status_prefs_error), prefsError)
-        !config.moduleEnabled -> Triple(
-            MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            stringResource(R.string.status_disabled),
-            stringResource(R.string.status_disabled_desc)
-        )
-        status.problems.isNotEmpty() -> Triple(
-            warning, stringResource(R.string.status_problem), status.problems.joinToString("\n")
-        )
-        else -> Triple(
-            ok,
-            stringResource(R.string.status_ok),
-            stringResource(
-                R.string.status_ok_desc,
-                status.framework,
-                activity.googleAppVersion().orEmpty()
-            )
-        )
+    // Replace the previous result immediately: neither success nor a warning carries over to a new config.
+    val status = when {
+        service == null -> ModuleStatus(R.string.status_inactive, stringResource(R.string.status_inactive_desc))
+        prefsError != null -> ModuleStatus(R.string.status_prefs_error, prefsError)
+        busy -> null
+        else -> key(service, config, revision) {
+            val result by produceState<ModuleStatus?>(null) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        readStatus(app, service, config)
+                    } catch (_: UnsupportedOperationException) {
+                        ModuleStatus(R.string.status_problem, app.getString(R.string.problem_framework_version))
+                    } catch (_: XposedService.ServiceException) {
+                        ModuleStatus(R.string.status_inactive, app.getString(R.string.status_inactive_desc))
+                    }
+                }
+            }
+            result
+        }
+    }
+    val title = stringResource(status?.title ?: R.string.status_checking)
+    val detail = status?.detail ?: stringResource(R.string.status_checking_desc)
+    val color = when (status?.title) {
+        null, R.string.status_disabled -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+        R.string.status_ok -> if (isDark) Color(0xFF36D167) else Color(0xFF26A44E)
+        else -> if (isDark) Color(0xFFFFB21D) else Color(0xFFC38000)
     }
 
     SettingsCard {

@@ -10,9 +10,10 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Binder;
-import android.os.Handler;
 import android.os.Process;
 import android.os.SystemClock;
+import android.util.LruCache;
+import android.util.Pair;
 import android.view.KeyEvent;
 
 import top.goldbro.gemini4hyper.Constants;
@@ -33,7 +34,8 @@ public final class VoiceEntryHook {
 
     private static final long DEBOUNCE_MS = 1000L;
 
-    private static long sLastRoutedMs;
+    // Several entries share ACTION_ASSIST; startFrom is supplied by the caller and not a fixed set.
+    private static final LruCache<Pair<String, String>, Long> LAST_ROUTED_MS = new LruCache<>(16);
 
     private VoiceEntryHook() {}
 
@@ -95,22 +97,28 @@ public final class VoiceEntryHook {
                 return true;
             }
 
-            long now = SystemClock.elapsedRealtime();
-            synchronized (VoiceEntryHook.class) {
-                if (now - sLastRoutedMs < DEBOUNCE_MS) return true;
-                sLastRoutedMs = now;
+            Pair<String, String> entry = Pair.create(action, startFrom);
+            synchronized (LAST_ROUTED_MS) {
+                Long last = LAST_ROUTED_MS.get(entry);
+                if (last != null && SystemClock.elapsedRealtime() - last < DEBOUNCE_MS) return true;
+
+                Object activityManager = chain.getThisObject();
+                Object[] args = chain.getArgs().toArray();
+                long caller = Binder.clearCallingIdentity();
+                Binder.restoreCallingIdentity(caller);
+                Runnable fallback = () -> startXiaoAi(module, startService, activityManager, args, caller);
+                boolean posted;
+                if (route == HookPolicy.VoiceIntentRoute.CIRCLE_TO_SEARCH) {
+                    GeminiLauncher.cancelPendingLaunch();
+                    posted = HookUtil.worker().post(() -> {
+                        if (!CircleToSearchHooker.trigger(module)) fallback.run();
+                    });
+                } else {
+                    posted = GeminiLauncher.postLaunch(module, "XIAOAI_" + action, fallback);
+                }
+                if (posted) LAST_ROUTED_MS.put(entry, SystemClock.elapsedRealtime());
+                return posted;
             }
-            Object activityManager = chain.getThisObject();
-            Object[] args = chain.getArgs().toArray();
-            long caller = Binder.clearCallingIdentity();
-            Binder.restoreCallingIdentity(caller);
-            Handler worker = HookUtil.worker();
-            return worker.post(() -> {
-                boolean opened = route == HookPolicy.VoiceIntentRoute.CIRCLE_TO_SEARCH
-                        ? CircleToSearchHooker.trigger(module)
-                        : GeminiLauncher.launch(module, "XIAOAI_" + action);
-                if (!opened) startXiaoAi(module, startService, activityManager, args, caller);
-            });
         } catch (Throwable t) {
             logError(module, "XiaoAi entry routing failed", t);
             return false;
